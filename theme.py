@@ -505,6 +505,59 @@ QMenu::separator {{
     background: {BORDER};
     margin: 5px 8px;
 }}
+QCheckBox {{
+    color: {tcol};
+    font-size: {fs(12)}px;
+    spacing: 8px;
+    background: transparent;
+}}
+QCheckBox::indicator {{
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    border: 1px solid {rgba(accent, 130)};
+    background: rgba(15, 17, 24, 205);
+}}
+QCheckBox::indicator:hover {{
+    border-color: {rgba(accent, 210)};
+}}
+QCheckBox::indicator:checked {{
+    background: {accent};
+    border: 1px solid {accent};
+}}
+QCheckBox:disabled {{
+    color: #5A6070;
+}}
+QProgressBar {{
+    background: #141720;
+    border: 1px solid {white_border(23)};
+    border-radius: 5px;
+    color: transparent;
+}}
+QProgressBar::chunk {{
+    background: {accent};
+    border-radius: 4px;
+}}
+QPushButton#diskBtn {{
+    background: rgba(15, 17, 24, 205);
+    border: 1px solid {white_border(23)};
+    border-radius: 8px;
+    padding: 5px 10px;
+    font-size: {fs(12)}px;
+    font-weight: 600;
+    color: {tcol};
+}}
+QPushButton#diskBtn:hover {{
+    border-color: {rgba(accent, 150)};
+}}
+QPushButton#diskBtn:checked {{
+    background: {accent};
+    border-color: {accent};
+    color: #FFFFFF;
+}}
+QPushButton#diskBtn:disabled {{
+    color: #5A6070;
+}}
 QToolTip {{
     background-color: {CARD};
     color: {tcol};

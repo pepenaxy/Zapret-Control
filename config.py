@@ -21,9 +21,15 @@ APP_REPO_API_URL = f"https://{_my_gh_host}/repos/{_my_gh_repo}/releases/latest"
 
 APP_NAME = "Zapret Control"
 APP_USER_MODEL_ID = "hussein.zapret.control.v1"
-SHELL_VERSION = "2.0.0"  # версия оболочки (сравнивается с тегом релиза APP_REPO_API_URL)
+SHELL_VERSION = "2.0.1"  # версия оболочки (сравнивается с тегом релиза APP_REPO_API_URL)
 
 FROZEN = bool(getattr(sys, "frozen", False))
+
+# Путь установленной программы (%APPDATA%\ZapretControl\install_path.txt)
+APPDATA_DIR = os.path.join(
+    os.environ.get("APPDATA") or os.path.expanduser("~"), "ZapretControl"
+)
+INSTALL_PATH_FILE = os.path.join(APPDATA_DIR, "install_path.txt")
 
 if FROZEN:
     # Запуск из ZapretControl.exe: данные и движок — рядом с .exe
@@ -75,6 +81,57 @@ DEFAULT_VERSION = "2.0.0"
 
 # Файлы, которые автообновление никогда не перезаписывает.
 PROTECTED_FILES = ("list-general-user.txt", "ipset-exclude-user.txt")
+
+
+def _norm_path(path: str) -> str:
+    return os.path.normcase(os.path.normpath(os.path.abspath(path))).rstrip("\\/")
+
+
+def read_install_path() -> str:
+    """Прочитать сохранённый путь установки из %APPDATA%\\ZapretControl\\install_path.txt."""
+    try:
+        with open(INSTALL_PATH_FILE, "r", encoding="utf-8") as fh:
+            value = fh.read().strip().strip('"')
+    except OSError:
+        return ""
+    if not value:
+        return ""
+    try:
+        return os.path.normpath(os.path.abspath(value))
+    except (OSError, ValueError):
+        return ""
+
+
+def write_install_path(path: str) -> str:
+    """Записать путь установки в install_path.txt и вернуть нормализованный путь."""
+    normalized = os.path.normpath(os.path.abspath(path))
+    os.makedirs(APPDATA_DIR, exist_ok=True)
+    with open(INSTALL_PATH_FILE, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(normalized + "\n")
+    return normalized
+
+
+def installed_launch_matches(exe_dir: str = None) -> bool:
+    """Совпадает ли папка запущенного .exe с сохранённым путём установки."""
+    if exe_dir is None:
+        exe_dir = os.path.dirname(sys.executable)
+    saved = read_install_path()
+    if not saved:
+        return False
+    return _norm_path(exe_dir) == _norm_path(saved)
+
+
+def requires_installer() -> bool:
+    """Для собранного .exe: нужен ли показ окна установщика при старте."""
+    return bool(getattr(sys, "frozen", False)) and not installed_launch_matches()
+
+
+def current_install_dir() -> str:
+    """Текущая папка установки (сохранённая или папка запущенного приложения)."""
+    saved = read_install_path()
+    if saved:
+        return saved
+    return BASE_DIR
 
 
 def engine_installed() -> bool:

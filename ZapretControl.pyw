@@ -84,6 +84,14 @@ def main() -> int:
         settings.get("font_size", visuals.DEFAULT_FONT_SIZE),
     )
 
+    if FROZEN and config.requires_installer():
+        from installer_dialog import InstallerDialog
+
+        logger_mod.log_event("Запуск окна установщика Zapret Control", "info")
+        dialog = InstallerDialog(settings)
+        dialog.exec()
+        return 0
+
     window = MainWindow(start_minimized=start_minimized)
     window.center_on_screen()
     logger_mod.log_event(

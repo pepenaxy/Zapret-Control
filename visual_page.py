@@ -6,9 +6,12 @@
   * Автозапуск с Windows и «Запускать свернутым в трей» (schtasks, /RL HIGHEST).
 """
 
+import os
+
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -20,6 +23,8 @@ from PySide6.QtWidgets import (
 )
 
 import autostart
+import config
+import install_manager
 import visuals
 from logger import log_event
 from widgets import AccentPicker, SegmentedControl, ThemePicker
@@ -45,6 +50,7 @@ class Worker(QThread):
 
 class VisualPage(QWidget):
     visual_changed = Signal(dict)
+    restart_requested = Signal()
 
     def __init__(self, settings: dict, parent=None):
         super().__init__(parent)
@@ -178,6 +184,48 @@ class VisualPage(QWidget):
         self.autostart_seg.changed.connect(self._on_autostart)
         self.minimized_seg.changed.connect(self._on_minimized)
         content.addWidget(auto_card)
+
+        # --- Карточка «Папка установки» ---------------------------------------
+        install_card = QFrame()
+        install_card.setObjectName("card")
+        install_card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        install_layout = QVBoxLayout(install_card)
+        install_layout.setContentsMargins(14, 12, 14, 12)
+        install_layout.setSpacing(8)
+
+        install_title = QLabel("Папка установки")
+        install_title.setObjectName("cardTitle")
+        install_layout.addWidget(install_title)
+
+        self.install_path_label = QLabel("")
+        self.install_path_label.setObjectName("hintText")
+        self.install_path_label.setWordWrap(True)
+        self.install_path_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        install_layout.addWidget(self.install_path_label)
+
+        install_buttons = QHBoxLayout()
+        install_buttons.setSpacing(8)
+        self.open_install_btn = QPushButton("Открыть")
+        self.open_install_btn.setObjectName("secondary")
+        self.open_install_btn.setCursor(Qt.PointingHandCursor)
+        self.open_install_btn.clicked.connect(self._open_install_folder)
+        self.move_install_btn = QPushButton("Перенести в другую папку...")
+        self.move_install_btn.setObjectName("secondary")
+        self.move_install_btn.setCursor(Qt.PointingHandCursor)
+        self.move_install_btn.clicked.connect(self._move_install_folder)
+        install_buttons.addWidget(self.open_install_btn)
+        install_buttons.addWidget(self.move_install_btn, 1)
+        install_layout.addLayout(install_buttons)
+
+        install_hint = QLabel(
+            "При переносе служба останавливается, файлы копируются в новую папку, "
+            "после чего программа перезапускается."
+        )
+        install_hint.setObjectName("hintText")
+        install_hint.setWordWrap(True)
+        install_layout.addWidget(install_hint)
+        content.addWidget(install_card)
+        self._refresh_install_path()
 
         content.addStretch(1)
 
@@ -366,13 +414,72 @@ class VisualPage(QWidget):
         log_event(msg, "info")
         self._show_message(msg)
 
+    # -------------------------------------------------- папка установки ---
+    def _refresh_install_path(self) -> None:
+        if hasattr(self, "install_path_label"):
+            self.install_path_label.setText(config.current_install_dir())
+
+    def _open_install_folder(self) -> None:
+        path = config.current_install_dir()
+        if not os.path.isdir(path):
+            self._show_message(f"Папка установки не найдена: {path}", error=True)
+            return
+        try:
+            os.startfile(path)
+        except OSError as exc:
+            self._show_message(f"Не удалось открыть папку: {exc}", error=True)
+
+    def _move_install_folder(self) -> None:
+        if self._busy:
+            return
+        current = config.current_install_dir()
+        start = current if os.path.isdir(current) else (os.path.dirname(current) or "C:\\")
+        new_dir = QFileDialog.getExistingDirectory(
+            self, "Выберите новую папку установки", start
+        )
+        if not new_dir:
+            return
+        try:
+            target = install_manager.validate_install_dir(new_dir)
+        except ValueError as exc:
+            self._show_message(str(exc), error=True)
+            return
+        if os.path.normcase(os.path.normpath(target)) == os.path.normcase(os.path.normpath(current)):
+            self._show_message("Выбрана текущая папка установки.", error=True)
+            return
+        log_event(f"Перенос установки: {current} → {target}", "info")
+
+        def job(progress):
+            return install_manager.relocate_installation(
+                target, old_dir=current, progress=progress
+            )
+
+        self._run(
+            "Перенос установки…",
+            job,
+            self._after_move,
+            on_fail=lambda _m: self._refresh_install_path(),
+        )
+
+    def _after_move(self, result) -> None:
+        new_dir = result.get("new_dir", "") if isinstance(result, dict) else ""
+        self._refresh_install_path()
+        msg = f"Установка перенесена в {new_dir}. Программа перезапускается…"
+        self._show_message(msg)
+        log_event(msg, "ok")
+        QTimer.singleShot(500, self.restart_requested.emit)
+
     # ------------------------------------------------------------ утилиты ---
     def _run(self, message: str, fn, on_success, on_fail=None) -> None:
         self._busy = True
         self.autostart_seg.setEnabled(False)
         self.minimized_seg.setEnabled(False)
+        if hasattr(self, "open_install_btn"):
+            self.open_install_btn.setEnabled(False)
+            self.move_install_btn.setEnabled(False)
         self._show_message(message)
         worker = Worker(fn, self)
+        worker.progress.connect(self._show_message)
         worker.succeeded.connect(lambda result: self._on_worker_success(result, on_success))
         worker.failed.connect(lambda msg: self._on_worker_failed(msg, on_fail))
         self._track(worker)
@@ -382,12 +489,20 @@ class VisualPage(QWidget):
         self._busy = False
         self.autostart_seg.setEnabled(True)
         self.minimized_seg.setEnabled(True)
+        if hasattr(self, "open_install_btn"):
+            self.open_install_btn.setEnabled(True)
+            self.move_install_btn.setEnabled(True)
+        self._refresh_install_path()
         on_success(result)
 
     def _on_worker_failed(self, message: str, on_fail=None) -> None:
         self._busy = False
         self.autostart_seg.setEnabled(True)
         self.minimized_seg.setEnabled(True)
+        if hasattr(self, "open_install_btn"):
+            self.open_install_btn.setEnabled(True)
+            self.move_install_btn.setEnabled(True)
+        self._refresh_install_path()
         self._show_message(message, error=True)
         log_event(f"Ошибка: {message}", "error")
         if on_fail:
@@ -405,4 +520,5 @@ class VisualPage(QWidget):
     def showEvent(self, event):
         super().showEvent(event)
         self._sync_autostart()
+        self._refresh_install_path()
         QTimer.singleShot(0, lambda: self._scroll.verticalScrollBar().setValue(0))

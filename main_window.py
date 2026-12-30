@@ -226,6 +226,7 @@ class MainWindow(QWidget):
         self.ai_page = AiPage(self._visual)
         self.visual_page = VisualPage(self._visual)
         self.visual_page.visual_changed.connect(self._on_visual_changed)
+        self.visual_page.restart_requested.connect(self._real_quit)
 
         self.stack.addWidget(self.home_page)
         self.stack.addWidget(self.diagnostics_page)
