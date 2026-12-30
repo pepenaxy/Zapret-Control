@@ -5,7 +5,7 @@ import os
 import re
 
 from PySide6.QtCore import QThread, QTimer, Qt, Signal
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 import config
+import icons
 import install_manager
 import theme
 import visuals
@@ -118,12 +119,10 @@ class InstallerDialog(QDialog):
         header.setSpacing(10)
         icon_label = QLabel()
         icon_label.setFixedSize(40, 40)
-        if os.path.isfile(config.ICON_PATH):
-            pix = QPixmap(config.ICON_PATH)
-            if not pix.isNull():
-                icon_label.setPixmap(
-                    pix.scaled(40, 40, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                )
+        icon_label.setAlignment(Qt.AlignCenter)
+        pix = icons.app_icon_pixmap(40)
+        if not pix.isNull():
+            icon_label.setPixmap(pix)
         desc = QLabel(
             "Выберите диск и папку, куда будут установлены программа и файлы движка"
         )

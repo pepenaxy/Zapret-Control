@@ -232,13 +232,19 @@ def build_icon(size=S):
 
 
 def main():
-    master = build_icon(S)
+    master = build_icon(1024)
+    sizes = (256, 64, 48, 32, 16)
+    resized = {
+        size: master.resize((size, size), Image.Resampling.LANCZOS)
+        for size in sizes
+    }
 
-    preview = master.resize((256, 256), Image.Resampling.LANCZOS)
-    preview.save(os.path.join(HERE, "app_icon_256_preview.png"))
-
-    base = master.resize((256, 256), Image.Resampling.LANCZOS)
-    base.save(OUT_ICO, format="ICO", sizes=[(256, 256), (64, 64), (32, 32), (16, 16)])
+    resized[256].save(os.path.join(HERE, "app_icon_256_preview.png"))
+    resized[256].save(
+        OUT_ICO,
+        format="ICO",
+        sizes=[(size, size) for size in sizes],
+    )
     print("ICON_SAVED:", OUT_ICO, os.path.getsize(OUT_ICO), "bytes")
 
 

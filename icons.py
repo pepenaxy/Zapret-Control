@@ -6,10 +6,13 @@
 """
 
 import math
+import os
 from functools import lru_cache
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+
+import config
 
 _ICON_GRID = 24.0
 _STROKE = 1.8
@@ -188,6 +191,18 @@ _DRAWERS = {
     "download": _download,
     "send": _send,
 }
+
+
+def app_icon_pixmap(size: int = 32, icon_path: str = None) -> QPixmap:
+    """Загрузить максимальный слой app_icon.ico (256×256) и плавно уменьшить до size."""
+    path = icon_path or config.ICON_PATH
+    if not path or not os.path.isfile(path):
+        return QPixmap()
+    icon = QIcon(path)
+    pixmap = icon.pixmap(256, 256)
+    if pixmap.isNull():
+        return QPixmap()
+    return pixmap.scaled(int(size), int(size), Qt.KeepAspectRatio, Qt.SmoothTransformation)
 
 
 @lru_cache(maxsize=256)

@@ -153,10 +153,9 @@ class MainWindow(QWidget):
         brand_row.setSpacing(8)
         icon_label = QLabel()
         icon_label.setFixedSize(34, 34)
-        if os.path.isfile(config.ICON_PATH):
-            pixmap = QPixmap(config.ICON_PATH).scaled(
-                32, 32, Qt.KeepAspectRatio, Qt.SmoothTransformation
-            )
+        icon_label.setAlignment(Qt.AlignCenter)
+        pixmap = icons.app_icon_pixmap(30)
+        if not pixmap.isNull():
             icon_label.setPixmap(pixmap)
         brand_text = QVBoxLayout()
         brand_text.setSpacing(0)
