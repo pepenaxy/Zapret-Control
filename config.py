@@ -1,0 +1,113 @@
+# -*- coding: utf-8 -*-
+"""Конфигурация приложения Zapret Control (zapret).
+
+Поддерживает обычный запуск из исходников и запуск собранного .exe (PyInstaller):
+  * BASE_DIR      — config.json, лог-файл и (в .exe-режиме) файлы движка bin/lists/...;
+  * RESOURCE_DIR  — встроенные ресурсы (app_icon.ico) из sys._MEIPASS с фоллбэком на локальную папку.
+"""
+
+import os
+import re
+import sys
+
+_gh_host = "api." + "github.com"
+_gh_repo = "Flowseal/zapret-discord-youtube"
+# Канал обновлений движка zapret (Flowseal/zapret-discord-youtube)
+REPO_API_URL = f"https://{_gh_host}/repos/{_gh_repo}/releases/latest"
+# Канал обновлений оболочки ZapretControl.exe (свой репозиторий на GitHub).
+_my_gh_host = "api." + "github.com"
+_my_gh_repo = "pepenaxy/Zapret-Control"
+APP_REPO_API_URL = f"https://{_my_gh_host}/repos/{_my_gh_repo}/releases/latest"
+
+APP_NAME = "Zapret Control"
+APP_USER_MODEL_ID = "hussein.zapret.control.v1"
+SHELL_VERSION = "2.0.0"  # версия оболочки (сравнивается с тегом релиза APP_REPO_API_URL)
+
+FROZEN = bool(getattr(sys, "frozen", False))
+
+if FROZEN:
+    # Запуск из ZapretControl.exe: данные и движок — рядом с .exe
+    BASE_DIR = os.path.dirname(sys.executable)
+    ROOT_DIR = BASE_DIR
+else:
+    # Запуск из исходников: приложение в ...\ZapretControl, движок — уровнем выше (C:\Tools\fix)
+    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+    ROOT_DIR = os.path.normpath(os.path.join(BASE_DIR, ".."))
+
+APP_DIR = BASE_DIR
+
+# Встроенные ресурсы (в .exe — временная папка PyInstaller sys._MEIPASS)
+RESOURCE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+_icon_candidates = [
+    os.path.join(RESOURCE_DIR, "app_icon.ico"),
+    os.path.join(BASE_DIR, "app_icon.ico"),
+]
+ICON_PATH = next((p for p in _icon_candidates if os.path.isfile(p)), _icon_candidates[-1])
+
+CONFIG_JSON = os.path.join(BASE_DIR, "config.json")
+LOG_FILE = os.path.join(BASE_DIR, "zapret_control.log")
+
+BIN_DIR = os.path.join(ROOT_DIR, "bin")
+LISTS_DIR = os.path.join(ROOT_DIR, "lists")
+LUA_DIR = os.path.join(ROOT_DIR, "lua")
+UTILS_DIR = os.path.join(ROOT_DIR, "utils")
+TEST_RESULTS_DIR = os.path.join(UTILS_DIR, "test results")
+
+SERVICE_BAT = os.path.join(ROOT_DIR, "service.bat")
+WINWS_EXE = os.path.join(BIN_DIR, "winws2.exe")
+TEST_SCRIPT = os.path.join(UTILS_DIR, "test zapret.ps1")
+
+LIST_GENERAL_USER = os.path.join(LISTS_DIR, "list-general-user.txt")
+IPSET_ALL = os.path.join(LISTS_DIR, "ipset-all.txt")
+IPSET_BACKUP = os.path.join(LISTS_DIR, "ipset-all.txt.backup")
+
+GAME_FILTER_FLAG = os.path.join(UTILS_DIR, "game_filter.enabled")
+YOUTUBE_WS_FLAG = os.path.join(UTILS_DIR, "youtube_ws.enabled")
+
+SERVICE_NAME = "zapret"
+SERVICE_DISPLAY_NAME = "zapret"
+SERVICE_DESCRIPTION = "Zapret DPI bypass software"
+SERVICE_REG_VALUE = "zapret-discord-youtube"
+SERVICE_REG_KEY = r"SYSTEM\CurrentControlSet\Services\zapret"
+
+DEFAULT_PROFILE = "general (ALT5).bat"
+DEFAULT_VERSION = "2.0.0"
+
+# Файлы, которые автообновление никогда не перезаписывает.
+PROTECTED_FILES = ("list-general-user.txt", "ipset-exclude-user.txt")
+
+
+def engine_installed() -> bool:
+    """Файлы движка zapret (bin\\winws2.exe, service.bat) на месте?"""
+    return os.path.isfile(WINWS_EXE) and os.path.isfile(SERVICE_BAT)
+
+
+def read_local_version() -> str:
+    """Версия zapret из service.bat (строка LOCAL_VERSION=...)."""
+    try:
+        with open(SERVICE_BAT, "r", encoding="utf-8", errors="replace") as fh:
+            head = fh.read(4096)
+        match = re.search(r'LOCAL_VERSION\s*=\s*"?([0-9][0-9A-Za-z.\-]*)"?', head)
+        if match:
+            return match.group(1)
+    except OSError:
+        pass
+    return DEFAULT_VERSION
+
+
+def find_profiles() -> list:
+    """Все файлы general*.bat в ROOT_DIR (естественная сортировка)."""
+    try:
+        names = [
+            name
+            for name in os.listdir(ROOT_DIR)
+            if name.lower().endswith(".bat") and name.lower().startswith("general")
+        ]
+    except OSError:
+        return []
+
+    def _key(name: str):
+        parts = re.split(r"(\d+)", name.lower())
+        return [(0, int(p)) if p.isdigit() else (1, p) for p in parts]
+
+    return sorted(names, key=_key)
