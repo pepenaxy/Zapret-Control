@@ -9,6 +9,7 @@
     файл и перезапускает программу.
 """
 
+import hashlib
 import os
 import re
 import shutil
@@ -54,13 +55,15 @@ class ShellUpdateInfo:
     """Релиз оболочки ZapretControl.exe."""
 
     def __init__(self, version, download_url, exe_name="ZapretControl.exe",
-                 release_name="", notes="", html_url=""):
+                 release_name="", notes="", html_url="", asset_size=0, digest=""):
         self.version = version
         self.download_url = download_url
         self.exe_name = exe_name
         self.release_name = release_name
         self.notes = notes
         self.html_url = html_url
+        self.asset_size = int(asset_size or 0)
+        self.digest = str(digest or "")
 
 
 # --------------------------------------------------------------------------- #
@@ -160,23 +163,27 @@ def check_shell_update(timeout: int = 12):
     version = tag.lstrip("vV")
     if not is_newer(version, config.SHELL_VERSION):
         return None
-    download_url = ""
-    exe_name = "ZapretControl.exe"
+    chosen = None
     for asset in data.get("assets") or []:
         name = asset.get("name") or ""
-        if name.lower().endswith(".exe") and asset.get("browser_download_url"):
-            download_url = asset["browser_download_url"]
-            exe_name = name
+        if not (name.lower().endswith(".exe") and asset.get("browser_download_url")):
+            continue
+        if name.lower() == "zapretcontrol.exe":
+            chosen = asset
             break
-    if not download_url:
+        if chosen is None:
+            chosen = asset
+    if chosen is None:
         raise UpdateError("В релизе оболочки не найден .exe файл.")
     return ShellUpdateInfo(
         version=version,
-        download_url=download_url,
-        exe_name=exe_name,
+        download_url=chosen["browser_download_url"],
+        exe_name=chosen.get("name") or "ZapretControl.exe",
         release_name=data.get("name") or tag,
         notes=data.get("body") or "",
         html_url=data.get("html_url") or "",
+        asset_size=chosen.get("size") or 0,
+        digest=chosen.get("digest") or "",
     )
 
 
@@ -184,23 +191,62 @@ def check_shell_update(timeout: int = 12):
 #  Движок zapret
 # --------------------------------------------------------------------------- #
 
-def _download(url: str, dest: str, progress=None) -> None:
+def _download(url: str, dest: str, progress=None, expected_size: int = 0,
+              expected_digest: str = "", bytes_progress=None) -> None:
+    """Скачать файл с проверкой HTTP 200, размера и SHA-256 (если заданы)."""
     headers = {"User-Agent": "ZapretControl", "Accept": "application/octet-stream"}
+    total = int(expected_size or 0)
+    done = 0
+    last_pct = -1
     try:
-        with requests.get(url, stream=True, timeout=60, headers=headers) as response:
-            response.raise_for_status()
-            total = int(response.headers.get("Content-Length") or 0)
-            done = 0
+        os.makedirs(os.path.dirname(os.path.abspath(dest)), exist_ok=True)
+        with requests.get(
+            url, stream=True, timeout=60, headers=headers, allow_redirects=True
+        ) as response:
+            if response.status_code != 200:
+                raise UpdateError(f"Не удалось скачать обновление: HTTP {response.status_code}.")
+            if total <= 0:
+                total = int(response.headers.get("Content-Length") or 0)
             with open(dest, "wb") as fh:
                 for chunk in response.iter_content(chunk_size=1024 * 128):
                     if not chunk:
                         continue
                     fh.write(chunk)
                     done += len(chunk)
-                    if progress and total:
-                        progress(min(99, int(done * 100 / total)))
+                    pct = min(99, int(done * 100 / total)) if total else 0
+                    if bytes_progress:
+                        bytes_progress(pct, done, total)
+                    if progress and total and pct != last_pct:
+                        last_pct = pct
+                        progress(pct)
+                fh.flush()
+                os.fsync(fh.fileno())
+    except UpdateError:
+        raise
     except requests.RequestException as exc:
         raise UpdateError(f"Не удалось скачать обновление: {exc}") from exc
+    except OSError as exc:
+        raise UpdateError(f"Не удалось сохранить скачанный файл: {exc}") from exc
+
+    actual_size = os.path.getsize(dest) if os.path.isfile(dest) else 0
+    if expected_size and actual_size != int(expected_size):
+        raise UpdateError(
+            f"Размер скачанного файла не совпадает: получено {actual_size} байт, "
+            f"ожидалось {int(expected_size)} байт."
+        )
+    expected_digest = (expected_digest or "").strip().lower()
+    if expected_digest.startswith("sha256:"):
+        expected_hash = expected_digest.split(":", 1)[1].strip()
+        if expected_hash:
+            digest = hashlib.sha256()
+            with open(dest, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            actual_hash = digest.hexdigest().lower()
+            if actual_hash != expected_hash:
+                raise UpdateError(
+                    "Контрольная сумма SHA-256 скачанного файла не совпадает с релизом GitHub."
+                )
 
 
 def _find_prefix(names: list) -> str:
@@ -319,20 +365,66 @@ def shell_target_path() -> str:
     return os.path.join(config.BASE_DIR, "ZapretControl.exe")
 
 
-def build_swap_bat(new_path: str, target_path: str, pid: int, restart: bool = True) -> str:
-    """Текст .bat: ждёт выхода процесса pid, заменяет файл и перезапускает программу.
+def shell_update_temp_path(target_path: str = None) -> str:
+    """Временный файл обновления рядом с заменяемым .exe."""
+    return (target_path or shell_target_path()) + ".update"
 
-    Ожидание процесса идёт через скрытый PowerShell (Wait-Process), без tasklist|find.
+
+def cleanup_stale_update() -> None:
+    """Удалить остаточный ZapretControl.exe.update после прошлого обновления."""
+    for suffix in (".update", ".new"):
+        try:
+            temp_path = shell_target_path() + suffix
+            if os.path.isfile(temp_path):
+                os.remove(temp_path)
+        except OSError:
+            pass
+
+
+def _bat_value(path: str) -> str:
+    """Экранировать путь для set "VAR=..." в .bat (без кавычек)."""
+    return str(path).replace("%", "%%").replace('"', "")
+
+
+def build_swap_bat(new_path: str, target_path: str, pid: int, restart: bool = True,
+                   launch_args: list = None) -> str:
+    """Текст .bat: ждёт выхода PID, заменяет .exe и перезапускает с теми же аргументами.
+
+    Ожидание идёт через tasklist + timeout (без PowerShell); замена — move /Y,
+    после успешной замены скрипт запускает обновлённый exe и удаляет сам себя.
     """
     lines = [
         "@echo off",
+        "setlocal EnableExtensions",
         "chcp 65001 >nul",
-        f'powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "Wait-Process -Id {pid} -ErrorAction SilentlyContinue"',
-        f'move /Y "{new_path}" "{target_path}" >nul',
+        f'set "NEW_PATH={_bat_value(new_path)}"',
+        f'set "TARGET_PATH={_bat_value(target_path)}"',
+        f'set "OLD_PID={int(pid)}"',
+        "set /a REPLACE_TRY=0",
+        ":wait_old",
+        'tasklist /FI "PID eq %OLD_PID%" /NH 2>nul | find "%OLD_PID%" >nul',
+        "if errorlevel 1 goto replace",
+        "timeout /t 1 /nobreak >nul 2>&1",
+        "if errorlevel 1 ping -n 2 127.0.0.1 >nul",
+        "goto wait_old",
+        ":replace",
+        "set /a REPLACE_TRY+=1",
+        'move /Y "%NEW_PATH%" "%TARGET_PATH%" >nul 2>&1',
+        "if not errorlevel 1 goto replaced",
+        "if %REPLACE_TRY% GEQ 20 goto cleanup",
+        "timeout /t 1 /nobreak >nul 2>&1",
+        "if errorlevel 1 ping -n 2 127.0.0.1 >nul",
+        "goto replace",
+        ":replaced",
     ]
     if restart:
-        lines.append(f'start "" "{target_path}"')
-    lines.append('del /F /Q "%~f0" >nul 2>&1')
+        import subprocess as _sp
+        cmdline = _sp.list2cmdline([target_path] + list(launch_args or []))
+        lines.append(f'start "" {cmdline}')
+    lines.extend([
+        ":cleanup",
+        'del /F /Q "%~f0" >nul 2>&1',
+    ])
     return "\r\n".join(lines) + "\r\n"
 
 
@@ -349,24 +441,58 @@ def launch_swap_bat(bat_path: str) -> None:
     )
 
 
-def apply_shell_update(info: ShellUpdateInfo, progress=None) -> bool:
-    """Скачать новый .exe во временный файл и запустить .bat горячей подмены.
+def apply_shell_update(info: ShellUpdateInfo, progress=None, progress_info=None) -> bool:
+    """Скачать новый .exe в ZapretControl.exe.update и запустить .bat горячей подмены.
 
+    Проверяет HTTP 200, размер из GitHub API и SHA-256 digest (если указан).
     После возврата True приложению следует немедленно завершиться (_real_quit):
-    .bat дождётся выхода процесса, заменит .exe и перезапустит программу.
+    .bat дождётся выхода процесса, заменит .exe и перезапустит его с теми же аргументами.
     """
     def emit(message: str) -> None:
         if progress:
             progress(message)
 
     target = shell_target_path()
-    new_path = target + ".new"
-    emit("Скачивание обновления оболочки…")
-    _download(info.download_url, new_path, lambda pct: emit(f"Скачивание оболочки… {pct}%"))
+    new_path = shell_update_temp_path(target)
+    try:
+        if os.path.isfile(new_path):
+            os.remove(new_path)
+    except OSError:
+        pass
 
-    bat_path = os.path.join(tempfile.gettempdir(), "zapret_control_swap.bat")
-    with open(bat_path, "w", encoding="utf-8", newline="") as fh:
-        fh.write(build_swap_bat(new_path, target, os.getpid(), restart=True))
-    emit("Подготовка перезапуска…")
-    launch_swap_bat(bat_path)
+    emit("Скачивание обновления оболочки…")
+    try:
+        _download(
+            info.download_url,
+            new_path,
+            progress=lambda pct: emit(f"Скачивание оболочки… {pct}%"),
+            expected_size=int(getattr(info, "asset_size", 0) or 0),
+            expected_digest=getattr(info, "digest", "") or "",
+            bytes_progress=progress_info,
+        )
+    except Exception:
+        try:
+            if os.path.isfile(new_path):
+                os.remove(new_path)
+        except OSError:
+            pass
+        raise
+
+    # Обновляем существующие ярлыки до перезапуска, чтобы они указывали на актуальный путь.
+    try:
+        import install_manager
+        install_manager.refresh_existing_shortcuts()
+    except Exception:  # noqa: BLE001 — ярлыки не должны срывать обновление
+        pass
+
+    try:
+        bat_path = os.path.join(tempfile.gettempdir(), f"zapret_control_swap_{os.getpid()}.bat")
+        with open(bat_path, "w", encoding="utf-8", newline="") as fh:
+            fh.write(build_swap_bat(
+                new_path, target, os.getpid(), restart=True, launch_args=sys.argv[1:]
+            ))
+        emit("Подготовка перезапуска…")
+        launch_swap_bat(bat_path)
+    except Exception as exc:
+        raise UpdateError(f"Не удалось подготовить замену .exe: {exc}") from exc
     return True

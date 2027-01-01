@@ -2,8 +2,9 @@
 """Установка, перенос и системные операции Zapret Control.
 
 Содержит логику, общую для окна установщика (installer_dialog.py) и
-страницы «Визуал и Система» (visual_page.py): выбор дисков, установка движка,
-исключения Защитника Windows, ярлык с AppUserModelID и перенос установки.
+диалога «Системные настройки» (system_settings_dialog.py): выбор дисков,
+установка движка, исключения Защитника Windows, ярлыки с AppUserModelID,
+их обновление и перенос установки.
 """
 
 import ctypes
@@ -50,6 +51,31 @@ def default_install_path(drive: str = "C:") -> str:
     if not letter.endswith(":"):
         letter = letter[:1] + ":"
     return f"{letter}\\ZapretControl"
+
+
+def _has_installed_engine(path: str) -> bool:
+    return (
+        os.path.isfile(os.path.join(path, "service.bat"))
+        or os.path.isfile(os.path.join(path, "bin", "winws2.exe"))
+    )
+
+
+def ensure_install_subdir(path: str) -> str:
+    """Подставить вложенную папку ZapretControl, если выбран родительский путь/диск.
+
+    Исключения: путь уже оканчивается на ZapretControl или в папке уже лежит
+    установленный движок zapret (bin/winws2.exe или service.bat).
+    """
+    raw = (path or "").strip().strip('"')
+    if not raw:
+        return ""
+    normalized = os.path.normpath(os.path.abspath(raw))
+    base = os.path.basename(normalized.rstrip("\\/"))
+    if base.lower() == "zapretcontrol":
+        return normalized
+    if _has_installed_engine(normalized):
+        return normalized
+    return os.path.join(normalized, "ZapretControl")
 
 
 def list_local_drives() -> list:
@@ -117,7 +143,7 @@ def validate_install_dir(path: str) -> str:
     raw = (path or "").strip().strip('"')
     if not raw:
         raise ValueError("Укажите папку установки.")
-    normalized = os.path.normpath(os.path.abspath(raw))
+    normalized = ensure_install_subdir(raw)
     drive, rest = os.path.splitdrive(normalized)
     if drive and not os.path.exists(drive + "\\"):
         raise ValueError(f"Диск {drive} не найден.")
@@ -305,17 +331,8 @@ if ($rc -ne 0) { throw ("AppUserModelID error: 0x{0:X8}" -f $rc) }
 """
 
 
-def create_desktop_shortcut(install_dir: str, exe_path: str = None,
-                            shortcut_dir: str = None) -> str:
-    """Создать «Zapret Control.lnk» с иконкой exe и AppUserModelID."""
-    install_dir = os.path.normpath(os.path.abspath(install_dir))
-    target = os.path.normpath(os.path.abspath(exe_path or os.path.join(install_dir, "ZapretControl.exe")))
-    if not os.path.isfile(target):
-        raise FileNotFoundError(f"Не найден установленный exe: {target}")
-    directory = shortcut_dir or desktop_dir()
-    os.makedirs(directory, exist_ok=True)
-    shortcut_path = os.path.join(directory, "Zapret Control.lnk")
-
+def _apply_shortcut(shortcut_path: str, install_dir: str, target: str) -> str:
+    """Записать ярлык .lnk с актуальными TargetPath, IconLocation и AppUserModelID."""
     script = (
         _SHORTCUT_PS
         .replace("__LNK_PATH__", _ps_quote(shortcut_path))
@@ -350,8 +367,98 @@ def create_desktop_shortcut(install_dir: str, exe_path: str = None,
             pass
     if completed.returncode != 0 or not os.path.isfile(shortcut_path):
         raw = (completed.stderr or completed.stdout or b"").decode("utf-8", "replace")
-        raise RuntimeError(f"Не удалось создать ярлык: {raw.strip()[:300]}")
+        raise RuntimeError(f"Не удалось обновить ярлык: {raw.strip()[:300]}")
     return shortcut_path
+
+
+def notify_shell_icons_changed() -> None:
+    """Сбросить кэш иконок Windows, чтобы новый значок .exe применился сразу."""
+    try:
+        # SHCNE_ASSOCCHANGED = 0x08000000, SHCNF_IDLIST = 0
+        ctypes.windll.shell32.SHChangeNotify(0x08000000, 0, None, None)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        subprocess.Popen(
+            ["ie4uinit.exe", "-show"],
+            creationflags=subprocess.CREATE_NO_WINDOW,
+            startupinfo=_startupinfo(),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def create_desktop_shortcut(install_dir: str, exe_path: str = None,
+                            shortcut_dir: str = None) -> str:
+    """Создать «Zapret Control.lnk» с иконкой exe и AppUserModelID."""
+    install_dir = os.path.normpath(os.path.abspath(install_dir))
+    target = os.path.normpath(os.path.abspath(exe_path or os.path.join(install_dir, "ZapretControl.exe")))
+    if not os.path.isfile(target):
+        raise FileNotFoundError(f"Не найден установленный exe: {target}")
+    directory = shortcut_dir or desktop_dir()
+    os.makedirs(directory, exist_ok=True)
+    shortcut_path = os.path.join(directory, "Zapret Control.lnk")
+    result = _apply_shortcut(shortcut_path, install_dir, target)
+    notify_shell_icons_changed()
+    return result
+
+
+def refresh_existing_shortcuts(install_dir: str = None, exe_path: str = None) -> list:
+    """Найти существующие ярлыки Zapret Control на Рабочем столе и в меню Пуск и обновить их."""
+    if install_dir is None:
+        if getattr(sys, "frozen", False):
+            install_dir = os.path.dirname(sys.executable)
+        else:
+            install_dir = config.current_install_dir()
+    install_dir = os.path.normpath(os.path.abspath(install_dir))
+    target = os.path.normpath(os.path.abspath(
+        exe_path or (sys.executable if getattr(sys, "frozen", False)
+                     else os.path.join(install_dir, "ZapretControl.exe"))
+    ))
+    if not os.path.isfile(target):
+        return []
+
+    candidates = []
+    desktop_lnk = os.path.join(desktop_dir(), "Zapret Control.lnk")
+    if os.path.isfile(desktop_lnk):
+        candidates.append(desktop_lnk)
+
+    start_roots = []
+    appdata = os.environ.get("APPDATA") or ""
+    if appdata:
+        start_roots.append(os.path.join(appdata, "Microsoft", "Windows", "Start Menu", "Programs"))
+    programdata = os.environ.get("ProgramData") or ""
+    if programdata:
+        start_roots.append(os.path.join(programdata, "Microsoft", "Windows", "Start Menu", "Programs"))
+    for root_dir in start_roots:
+        if not os.path.isdir(root_dir):
+            continue
+        for current_root, dirs, files in os.walk(root_dir):
+            depth = current_root[len(root_dir):].count(os.sep)
+            if depth >= 3:
+                dirs[:] = []
+            for filename in files:
+                if filename.lower() == "zapret control.lnk":
+                    candidates.append(os.path.join(current_root, filename))
+
+    updated = []
+    seen = set()
+    for lnk in candidates:
+        key = _norm(lnk)
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            _apply_shortcut(lnk, install_dir, target)
+            updated.append(lnk)
+        except Exception:  # noqa: BLE001 — обновление ярлыков не должно ломать запуск
+            pass
+    if updated:
+        notify_shell_icons_changed()
+    return updated
 
 
 # --------------------------------------------------------------------------- #
@@ -500,6 +607,12 @@ def relocate_installation(new_dir: str, old_dir: str = None, progress=None) -> d
 
     config.write_install_path(new_dir)
     emit("Путь установки обновлён.")
+
+    # Обновляем существующие ярлыки, чтобы они не указывали на старую папку.
+    try:
+        refresh_existing_shortcuts(new_dir, os.path.join(new_dir, "ZapretControl.exe"))
+    except Exception:  # noqa: BLE001
+        pass
 
     if frozen:
         emit("Планирование очистки старой папки…")

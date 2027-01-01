@@ -149,8 +149,9 @@ class InstallerDialog(QDialog):
         path_label.setObjectName("rowTitle")
         self.path_edit = QLineEdit()
         self.path_edit.setObjectName("field")
-        self.path_edit.setPlaceholderText("Например, C:\\ZapretControl")
+        self.path_edit.setPlaceholderText("Например, C:\\Games\\ZapretControl")
         self.path_edit.textChanged.connect(self._on_path_changed)
+        self.path_edit.editingFinished.connect(self._normalize_path)
         self.browse_btn = QPushButton("Обзор...")
         self.browse_btn.setObjectName("secondary")
         self.browse_btn.setCursor(Qt.PointingHandCursor)
@@ -224,6 +225,22 @@ class InstallerDialog(QDialog):
         self.free_label.setText(install_manager.free_space_text(text))
         self._sync_disk_selection(text)
 
+    def _normalize_path(self) -> None:
+        """После выбора/ввода папки сразу подставить вложенную папку ZapretControl."""
+        if self._busy:
+            return
+        current = self.path_edit.text().strip().strip('"')
+        if not current:
+            return
+        try:
+            final_path = install_manager.ensure_install_subdir(current)
+        except (OSError, ValueError):
+            return
+        if final_path and final_path != current:
+            self.path_edit.setText(final_path)
+            self.free_label.setText(install_manager.free_space_text(final_path))
+            self._sync_disk_selection(final_path)
+
     def _sync_disk_selection(self, path: str) -> None:
         raw = (path or "C:\\").strip().strip('"') or "C:\\"
         try:
@@ -241,7 +258,10 @@ class InstallerDialog(QDialog):
         start = current if os.path.isdir(current) else (os.path.dirname(current) or "C:\\")
         directory = QFileDialog.getExistingDirectory(self, "Выберите папку установки", start)
         if directory:
-            self.path_edit.setText(directory)
+            final_path = install_manager.ensure_install_subdir(directory)
+            self.path_edit.setText(final_path)
+            self.free_label.setText(install_manager.free_space_text(final_path))
+            self._sync_disk_selection(final_path)
 
     def _set_controls_enabled(self, enabled: bool) -> None:
         for btn in self._disk_buttons.values():
@@ -265,6 +285,10 @@ class InstallerDialog(QDialog):
         except ValueError as exc:
             self._set_status(str(exc), error=True)
             return
+        if target != self.path_edit.text().strip():
+            self.path_edit.setText(target)
+            self.free_label.setText(install_manager.free_space_text(target))
+            self._sync_disk_selection(target)
 
         self._busy = True
         self._set_controls_enabled(False)

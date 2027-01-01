@@ -107,6 +107,23 @@ QPushButton#navBtn:checked {{
     border: 1px solid {rgba(accent, 150)};
     color: #FFFFFF;
 }}
+QPushButton#navBtn[collapsed="true"] {{
+    padding: 10px 0px;
+}}
+QPushButton#sidebarToggle {{
+    border: 1px solid transparent;
+    background: rgba(255, 255, 255, 12);
+    border-radius: 8px;
+    color: {MUTED};
+    font-size: {fs(15)}px;
+    font-weight: 700;
+    padding: 0px;
+}}
+QPushButton#sidebarToggle:hover {{
+    background: {rgba(accent, 60)};
+    border-color: {rgba(accent, 150)};
+    color: #FFFFFF;
+}}
 QLabel#sidebarSign {{
     font-size: {fs(12)}px;
     font-style: italic;
@@ -344,7 +361,7 @@ QPushButton#iconBtn:hover {{
     background: {rgba(accent, 62)};
     border-color: {rgba(accent, 200)};
 }}
-QComboBox#profileCombo, QComboBox#fontCombo {{
+QComboBox#profileCombo, QComboBox#fontCombo, QComboBox#powerStyleCombo {{
     background: rgba(15, 17, 24, 205);
     border: 1px solid {card_border_soft};
     border-radius: 10px;
@@ -352,13 +369,13 @@ QComboBox#profileCombo, QComboBox#fontCombo {{
     font-size: {fs(13)}px;
     color: {tcol};
 }}
-QComboBox#profileCombo:hover, QComboBox#fontCombo:hover {{
+QComboBox#profileCombo:hover, QComboBox#fontCombo:hover, QComboBox#powerStyleCombo:hover {{
     border-color: {rgba(accent, 150)};
 }}
-QComboBox#profileCombo:disabled, QComboBox#fontCombo:disabled {{
+QComboBox#profileCombo:disabled, QComboBox#fontCombo:disabled, QComboBox#powerStyleCombo:disabled {{
     color: #5A6070;
 }}
-QComboBox#profileCombo::drop-down, QComboBox#fontCombo::drop-down {{
+QComboBox#profileCombo::drop-down, QComboBox#fontCombo::drop-down, QComboBox#powerStyleCombo::drop-down {{
     border: none;
     width: 26px;
 }}
@@ -426,6 +443,23 @@ QPlainTextEdit#logView {{
     color: #CFD6E4;
     font-family: Consolas, "Cascadia Mono", monospace;
     font-size: {fs(12)}px;
+    padding: 8px;
+    selection-background-color: {rgba(accent, 90)};
+}}
+QDialog#updateDialog {{
+    background: transparent;
+}}
+QFrame#updateCard {{
+    background-color: rgba(17, 19, 27, 248);
+    border: 1px solid {rgba(accent, 150)};
+    border-radius: 16px;
+}}
+QTextBrowser#releaseNotes {{
+    background: rgba(8, 10, 14, 225);
+    border: 1px solid {rgba(accent, 60)};
+    border-radius: 10px;
+    color: {tcol};
+    font-size: {fs(13)}px;
     padding: 8px;
     selection-background-color: {rgba(accent, 90)};
 }}

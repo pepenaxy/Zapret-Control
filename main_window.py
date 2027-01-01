@@ -2,19 +2,31 @@
 """Главное окно Zapret Control: единое окно 880x640 с левой боковой панелью.
 
 Страницы (QStackedWidget): Главная, Диагностика и Логи, Списки и Фильтры,
-Пресеты, Визуал и Система, Telegram.
-Сворачивание в трей, автозапуск с Автонастройкой, два канала обновлений
+Пресеты, Оформление, Telegram.
+Сворачиваемое левое меню, модальные «Системные настройки» под шестерёнкой,
+сворачивание в трей, автозапуск с Автонастройкой, два канала обновлений
 (движок zapret и оболочка .exe).
 """
 
 import os
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QSettings, QSize, QThread, QTimer, Qt, Signal
+from PySide6.QtCore import (
+    QEasingCurve,
+    QParallelAnimationGroup,
+    QPropertyAnimation,
+    QSettings,
+    QSize,
+    QThread,
+    QTimer,
+    Qt,
+    Signal,
+)
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
     QComboBox,
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -27,16 +39,20 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import autostart
 import autotest
 import config
 import icons
+import install_manager
 import services
 import theme
 import updater
 import visuals
 from logger import log_event
+from system_settings_dialog import SystemSettingsDialog
+from update_dialog import UpdateDialog
 from visuals import NeonPanel
-from widgets import PowerButton, TitleBar
+from widgets import PowerButton, TitleBar, ToggleSwitch
 from window_identity import apply_taskbar_identity
 
 
@@ -66,9 +82,12 @@ class MainWindow(QWidget):
         ("Диагностика и Логи", "diag"),
         ("Списки и Фильтры", "lists"),
         ("Пресеты", "presets"),
-        ("Визуал и Система", "visual"),
+        ("Оформление", "visual"),
         ("Telegram", "telegram"),
     ]
+
+    SIDEBAR_EXPANDED_WIDTH = 225
+    SIDEBAR_COLLAPSED_WIDTH = 78
 
     def __init__(self, start_minimized: bool = False, start_autostart: bool = False):
         super().__init__()
@@ -99,10 +118,19 @@ class MainWindow(QWidget):
         self._tray_menu = None
         self._hide_anim = None
 
+        try:
+            updater.cleanup_stale_update()
+        except Exception:  # noqa: BLE001 — остаточный файл не должен мешать запуску
+            pass
+
         self._visual = visuals.load_settings()
         self._theme_id = self._visual["theme"]
         self._animated = bool(self._visual["animated"])
         self._accent = self._visual.get("accent", "")
+        self._sidebar_collapsed = bool(self._visual.get("sidebar_collapsed", False))
+        self._sidebar_anim = None
+        self._autostart_enabled = False
+        self._autostart_busy = False
 
         self._build_ui()
         self._apply_state(False, initial=True)
@@ -115,8 +143,10 @@ class MainWindow(QWidget):
         self._poll_timer.start()
 
         QTimer.singleShot(200, self._poll_status)
+        QTimer.singleShot(400, self._refresh_autostart_state)
         QTimer.singleShot(600, self._check_updates_async)
         QTimer.singleShot(1200, self._ensure_engine_async)
+        QTimer.singleShot(1500, self._refresh_shortcuts_async)
         if self._start_autostart:
             # Даём сетевой карте подняться после входа в Windows.
             QTimer.singleShot(3000, self._start_autostart_autotune)
@@ -137,7 +167,11 @@ class MainWindow(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
 
-        root = NeonPanel(self._theme_id, self._animated, self, accent_override=self._accent)
+        root = NeonPanel(
+            self._theme_id, self._animated, self,
+            accent_override=self._accent,
+            snow=bool(self._visual.get("snow", False)),
+        )
         self.root_panel = root
         outer.addWidget(root)
 
@@ -145,33 +179,44 @@ class MainWindow(QWidget):
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
 
-        # --- Левая боковая панель (225px) -----------------------------------------
+        # --- Левая боковая панель (сворачиваемая) ---------------------------------
         sidebar = QFrame()
         sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(225)
         self.sidebar = sidebar
         side = QVBoxLayout(sidebar)
+        self._side_layout = side
         side.setContentsMargins(14, 16, 14, 14)
         side.setSpacing(8)
 
         brand_row = QHBoxLayout()
         brand_row.setSpacing(8)
-        icon_label = QLabel()
-        icon_label.setFixedSize(34, 34)
-        icon_label.setAlignment(Qt.AlignCenter)
-        pixmap = icons.app_icon_pixmap(30)
+        self._brand_row = brand_row
+        self.brand_icon = QLabel()
+        self.brand_icon.setFixedSize(30, 30)
+        self.brand_icon.setAlignment(Qt.AlignCenter)
+        pixmap = icons.app_icon_pixmap(28)
         if not pixmap.isNull():
-            icon_label.setPixmap(pixmap)
-        brand_text = QVBoxLayout()
-        brand_text.setSpacing(0)
-        brand_title = QLabel(config.APP_NAME)
-        brand_title.setObjectName("sideTitle")
-        brand_version = QLabel(f"v{config.SHELL_VERSION}")
-        brand_version.setObjectName("sideVersion")
-        brand_text.addWidget(brand_title)
-        brand_text.addWidget(brand_version)
-        brand_row.addWidget(icon_label)
-        brand_row.addLayout(brand_text, 1)
+            self.brand_icon.setPixmap(pixmap)
+        self.brand_text = QWidget()
+        self.brand_text.setAttribute(Qt.WA_TranslucentBackground, True)
+        brand_text_layout = QVBoxLayout(self.brand_text)
+        brand_text_layout.setContentsMargins(0, 0, 0, 0)
+        brand_text_layout.setSpacing(0)
+        self.brand_title = QLabel(config.APP_NAME)
+        self.brand_title.setObjectName("sideTitle")
+        self.brand_version = QLabel(f"v{config.SHELL_VERSION}")
+        self.brand_version.setObjectName("sideVersion")
+        brand_text_layout.addWidget(self.brand_title)
+        brand_text_layout.addWidget(self.brand_version)
+        self.sidebar_toggle_btn = QPushButton("◀")
+        self.sidebar_toggle_btn.setObjectName("sidebarToggle")
+        self.sidebar_toggle_btn.setFixedSize(28, 28)
+        self.sidebar_toggle_btn.setCursor(Qt.PointingHandCursor)
+        self.sidebar_toggle_btn.setToolTip("Свернуть меню")
+        self.sidebar_toggle_btn.clicked.connect(self._toggle_sidebar)
+        brand_row.addWidget(self.brand_icon)
+        brand_row.addWidget(self.brand_text, 1)
+        brand_row.addWidget(self.sidebar_toggle_btn)
         side.addLayout(brand_row)
         side.addSpacing(10)
 
@@ -202,10 +247,13 @@ class MainWindow(QWidget):
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(0)
 
-        self.title_bar = TitleBar(self.NAV_ITEMS[0][0], "", with_gear=False, with_diag=False)
+        self.title_bar = TitleBar(self.NAV_ITEMS[0][0], "", with_gear=True, with_diag=False)
         self.title_bar.minimize_clicked.connect(self.showMinimized)
         self.title_bar.close_clicked.connect(self._quit)
         self.title_bar.update_clicked.connect(self._install_update)
+        self.title_bar.gear_clicked.connect(self._open_system_settings)
+        if self.title_bar.gear_btn is not None:
+            self.title_bar.gear_btn.setToolTip("Системные настройки")
         right.addWidget(self.title_bar)
 
         self.stack = QStackedWidget()
@@ -229,7 +277,6 @@ class MainWindow(QWidget):
         self.presets_page.settings_applied.connect(self._poll_status)
         self.visual_page = VisualPage(self._visual)
         self.visual_page.visual_changed.connect(self._on_visual_changed)
-        self.visual_page.restart_requested.connect(self._real_quit)
         self.telegram_page = TelegramPage()
 
         self.stack.addWidget(self.home_page)
@@ -241,6 +288,7 @@ class MainWindow(QWidget):
 
         self._nav_buttons[0].setChecked(True)
         self.stack.setCurrentIndex(0)
+        self._set_sidebar_collapsed(self._sidebar_collapsed, animate=False, save=False)
 
     def _build_home_page(self) -> QWidget:
         page = QWidget()
@@ -254,6 +302,7 @@ class MainWindow(QWidget):
 
         self.power_btn = PowerButton()
         self.power_btn.set_theme(visuals.theme_colors(self._theme_id, self._accent))
+        self.power_btn.set_style(self._visual.get("power_style", visuals.DEFAULT_POWER_STYLE))
         self.power_btn.clicked.connect(self._on_toggle)
         content.addWidget(self.power_btn, 0, Qt.AlignHCenter)
 
@@ -273,6 +322,20 @@ class MainWindow(QWidget):
         self.message_label.setWordWrap(True)
         self.message_label.setFixedHeight(20)
         content.addWidget(self.message_label)
+
+        auto_row = QHBoxLayout()
+        auto_row.setSpacing(8)
+        auto_row.addStretch(1)
+        self.home_autostart_label = QLabel("Автозапуск с Windows")
+        self.home_autostart_label.setObjectName("hintText")
+        self.autostart_switch = ToggleSwitch(False)
+        self.autostart_switch.set_accent(visuals.theme_colors(self._theme_id, self._accent)["accent"])
+        self.autostart_switch.setEnabled(False)
+        self.autostart_switch.toggled.connect(self._on_home_autostart_toggled)
+        auto_row.addWidget(self.home_autostart_label)
+        auto_row.addWidget(self.autostart_switch)
+        auto_row.addStretch(1)
+        content.addLayout(auto_row)
 
         content.addStretch(1)
 
@@ -300,6 +363,55 @@ class MainWindow(QWidget):
 
         content.addWidget(card)
         return page
+
+    # ------------------------------------------------------------- сайдбар ---
+    def _toggle_sidebar(self) -> None:
+        self._set_sidebar_collapsed(not self._sidebar_collapsed, animate=True, save=True)
+
+    def _set_sidebar_collapsed(self, collapsed: bool, animate: bool = True,
+                               save: bool = True) -> None:
+        collapsed = bool(collapsed)
+        self._sidebar_collapsed = collapsed
+        target = self.SIDEBAR_COLLAPSED_WIDTH if collapsed else self.SIDEBAR_EXPANDED_WIDTH
+        self.brand_text.setVisible(not collapsed)
+        self.sign_label.setVisible(not collapsed)
+        self._brand_row.setSpacing(4 if collapsed else 8)
+        if collapsed:
+            self._side_layout.setContentsMargins(8, 14, 8, 12)
+        else:
+            self._side_layout.setContentsMargins(14, 16, 14, 14)
+        self.sidebar_toggle_btn.setText("☰" if collapsed else "◀")
+        self.sidebar_toggle_btn.setToolTip("Развернуть меню" if collapsed else "Свернуть меню")
+        for btn, (label, _key) in zip(self._nav_buttons, self.NAV_ITEMS):
+            btn.setText("" if collapsed else label)
+            btn.setToolTip(label if collapsed else "")
+            btn.setProperty("collapsed", "true" if collapsed else "false")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+            btn.update()
+
+        if animate and self.isVisible():
+            if self._sidebar_anim is not None:
+                self._sidebar_anim.stop()
+            group = QParallelAnimationGroup(self)
+            start_width = self.sidebar.width()
+            for prop in (b"minimumWidth", b"maximumWidth"):
+                anim = QPropertyAnimation(self.sidebar, prop, self)
+                anim.setDuration(220)
+                anim.setStartValue(start_width)
+                anim.setEndValue(target)
+                anim.setEasingCurve(QEasingCurve.InOutCubic)
+                group.addAnimation(anim)
+            self._sidebar_anim = group
+            group.start()
+        else:
+            self.sidebar.setMinimumWidth(target)
+            self.sidebar.setMaximumWidth(target)
+
+        if save:
+            self._visual["sidebar_collapsed"] = collapsed
+            visuals.save_settings(dict(self._visual))
+            log_event("Боковое меню " + ("свёрнуто" if collapsed else "развёрнуто"), "info")
 
     def show_page(self, index: int) -> None:
         if index < 0 or index >= self.stack.count():
@@ -682,31 +794,12 @@ class MainWindow(QWidget):
         info = self._shell_update
         if info is None:
             return
-        notes = (info.notes or "").strip()
-        if len(notes) > 400:
-            notes = notes[:400] + "…"
-        text = (
-            f"Доступно обновление оболочки v{info.version}.\n"
-            "Скачать и установить сейчас? Приложение закроется и перезапустится."
-        )
-        if notes:
-            text += "\n\n" + notes
-        answer = QMessageBox.question(
-            self, "Обновление оболочки", text, QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes
-        )
-        if answer != QMessageBox.Yes:
-            return
-        log_event(f"Загрузка обновления оболочки v{info.version}", "info")
-        self._set_busy(True, "Обновление оболочки…", "Скачиваю новый ZapretControl.exe…")
-        worker = Worker(lambda progress: updater.apply_shell_update(info, progress), self)
-        worker.progress.connect(self._show_message)
-        worker.succeeded.connect(self._on_shell_update_ready)
-        worker.failed.connect(self._on_task_failed)
-        self._track(worker)
-        worker.start()
+        log_event(f"Открыто окно обновления оболочки v{info.version}", "info")
+        dialog = UpdateDialog(info, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._on_shell_update_ready(True)
 
     def _on_shell_update_ready(self, _result) -> None:
-        self._set_busy(False)
         log_event("Обновление оболочки загружено — перезапуск для подмены .exe", "ok")
         self._real_quit()
 
@@ -771,6 +864,107 @@ class MainWindow(QWidget):
         log_event(msg, "ok")
         self._poll_status()
 
+    # --------------------------------------------------- системные настройки ---
+    def _refresh_autostart_state(self) -> None:
+        if self._autostart_busy:
+            return
+
+        def job(_progress):
+            return autostart.is_enabled()
+
+        worker = Worker(job, self)
+        worker.succeeded.connect(self._on_autostart_state_checked)
+        worker.failed.connect(lambda _msg: None)
+        self._track(worker)
+        worker.start()
+
+    def _on_autostart_state_checked(self, enabled) -> None:
+        if self._autostart_busy:
+            return
+        self._autostart_enabled = bool(enabled)
+        self.autostart_switch.blockSignals(True)
+        self.autostart_switch.setChecked(self._autostart_enabled, emit=False)
+        self.autostart_switch.blockSignals(False)
+        self.autostart_switch.setEnabled(True)
+
+    def _on_home_autostart_toggled(self, checked: bool) -> None:
+        if self._autostart_busy:
+            return
+        enable = bool(checked)
+        minimized = bool(self._visual.get("minimized", True))
+        self._autostart_busy = True
+        self.autostart_switch.setEnabled(False)
+        self._show_message("Настройка автозапуска…")
+
+        def job(_progress):
+            if enable:
+                autostart.enable(minimized)
+            else:
+                autostart.disable()
+            return autostart.is_enabled()
+
+        worker = Worker(job, self)
+        worker.succeeded.connect(self._after_home_autostart)
+        worker.failed.connect(self._on_home_autostart_failed)
+        self._track(worker)
+        worker.start()
+
+    def _after_home_autostart(self, enabled) -> None:
+        self._autostart_busy = False
+        self._autostart_enabled = bool(enabled)
+        self.autostart_switch.blockSignals(True)
+        self.autostart_switch.setChecked(self._autostart_enabled, emit=False)
+        self.autostart_switch.blockSignals(False)
+        self.autostart_switch.setEnabled(True)
+        if self._autostart_enabled:
+            mode = "свернутым в трей (--minimized)" if self._visual.get("minimized", True) else "с обычным окном"
+            msg = f"Автозапуск с Windows включён (задача {autostart.TASK_NAME}, {mode}, --autostart: Автонастройка при старте)"
+            log_event(msg, "ok")
+        else:
+            msg = "Автозапуск с Windows выключен"
+            log_event(msg, "info")
+        self._show_message(msg)
+
+    def _on_home_autostart_failed(self, message: str) -> None:
+        self._autostart_busy = False
+        self.autostart_switch.blockSignals(True)
+        self.autostart_switch.setChecked(self._autostart_enabled, emit=False)
+        self.autostart_switch.blockSignals(False)
+        self.autostart_switch.setEnabled(True)
+        self._show_message(message, error=True)
+        log_event(f"Ошибка автозапуска: {message}", "error")
+
+    def _open_system_settings(self) -> None:
+        if self._busy:
+            return
+        dialog = SystemSettingsDialog(self._visual, self)
+        dialog.autostart_changed.connect(self._on_dialog_autostart_changed)
+        dialog.minimized_changed.connect(self._on_dialog_minimized_changed)
+        dialog.exec()
+        if dialog.relocated:
+            self._real_quit()
+
+    def _on_dialog_autostart_changed(self, enabled: bool) -> None:
+        self._autostart_enabled = bool(enabled)
+        self.autostart_switch.blockSignals(True)
+        self.autostart_switch.setChecked(self._autostart_enabled, emit=False)
+        self.autostart_switch.blockSignals(False)
+
+    def _on_dialog_minimized_changed(self, minimized: bool) -> None:
+        self._visual["minimized"] = bool(minimized)
+
+    def _refresh_shortcuts_async(self) -> None:
+        def job(_progress):
+            try:
+                return install_manager.refresh_existing_shortcuts()
+            except Exception:  # noqa: BLE001 — ярлыки не должны мешать запуску
+                return []
+
+        worker = Worker(job, self)
+        worker.failed.connect(lambda _msg: None)
+        self._track(worker)
+        worker.start()
+
     # ------------------------------------------------------------- визуал ---
     def _apply_app_theme(self) -> None:
         visuals.apply_app_theme(
@@ -783,17 +977,24 @@ class MainWindow(QWidget):
         )
 
     def _on_visual_changed(self, data: dict) -> None:
+        collapsed = self._visual.get("sidebar_collapsed", self._sidebar_collapsed)
+        minimized = self._visual.get("minimized", True)
         self._visual = dict(data)
+        self._visual["sidebar_collapsed"] = collapsed
+        self._visual["minimized"] = minimized
         self._theme_id = data.get("theme", visuals.DEFAULT_THEME)
         self._animated = bool(data.get("animated", True))
         self._accent = data.get("accent", "") or ""
-        self.root_panel.set_visual(self._theme_id, self._animated, self._accent)
-        self.power_btn.set_theme(visuals.theme_colors(self._theme_id, self._accent))
+        self.root_panel.set_visual(
+            self._theme_id, self._animated, self._accent, data.get("snow", False)
+        )
+        colors = visuals.theme_colors(self._theme_id, self._accent)
+        self.power_btn.set_theme(colors)
+        self.power_btn.set_style(data.get("power_style", visuals.DEFAULT_POWER_STYLE))
+        self.autostart_switch.set_accent(colors["accent"])
         self._apply_app_theme()
         self.diagnostics_page.set_theme(self._theme_id, self._animated, self._accent)
-        self.presets_page.update_accent(
-            visuals.theme_colors(self._theme_id, self._accent)["accent"]
-        )
+        self.presets_page.update_accent(colors["accent"])
 
     # ------------------------------------------------------------ закрытие ---
     def _quit(self) -> None:

@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
 
 import icons
 import theme
+from power_button import PowerButton
 from visuals import THEME_ORDER, THEMES
 
 
@@ -152,8 +153,8 @@ class TitleBar(QWidget):
         self.update_btn.setVisible(False)
 
 
-class PowerButton(QWidget):
-    """Крупная круглая кнопка ВКЛЮЧИТЬ/ВЫКЛЮЧИТЬ с живой многослойной анимацией.
+class _LegacyPowerButton(QWidget):
+    """Устаревшая реализация (оставлена для совместимости исходников).
 
     Отрисовка идёт через QPainter с частотой ~30 FPS (QTimer, 33 мс). Слои:
       * мягкое пульсирующее свечение вокруг кнопки;
@@ -700,3 +701,101 @@ class AccentPicker(QWidget):
 
     def value(self) -> str:
         return self._value
+
+
+class ToggleSwitch(QWidget):
+    """Компактный анимированный тумблер (ползунок) для главного экрана."""
+
+    toggled = Signal(bool)
+
+    def __init__(self, checked: bool = False, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(46, 24)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAttribute(Qt.WA_Hover, True)
+        self._checked = bool(checked)
+        self._offset = 1.0 if checked else 0.0
+        self._hover = False
+        self._accent = QColor(theme.DEFAULT_ACCENT)
+        self._anim = QPropertyAnimation(self, b"offset", self)
+        self._anim.setDuration(160)
+        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+
+    def _get_offset(self) -> float:
+        return self._offset
+
+    def _set_offset(self, value: float) -> None:
+        self._offset = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    offset = Property(float, _get_offset, _set_offset)
+
+    def set_accent(self, color_hex: str) -> None:
+        color = QColor(color_hex or "")
+        if color.isValid():
+            self._accent = color
+            self.update()
+
+    def isChecked(self) -> bool:
+        return self._checked
+
+    def setChecked(self, checked: bool, emit: bool = False) -> None:
+        checked = bool(checked)
+        changed = checked != self._checked
+        self._checked = checked
+        target = 1.0 if checked else 0.0
+        self._anim.stop()
+        self._anim.setStartValue(self._offset)
+        self._anim.setEndValue(target)
+        self._anim.start()
+        if emit and changed:
+            self.toggled.emit(checked)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.setChecked(not self._checked, emit=True)
+        super().mouseReleaseEvent(event)
+
+    def enterEvent(self, event):
+        self._hover = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hover = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        w, h = float(self.width()), float(self.height())
+        rect = QRectF(0.5, 0.5, w - 1.0, h - 1.0)
+        radius = rect.height() / 2.0
+
+        if self._checked:
+            track = QColor(self._accent)
+            track.setAlpha(190)
+            border = QColor(255, 255, 255, 135 if self._hover else 90)
+        else:
+            track = QColor(42, 48, 64, 230)
+            border = QColor(255, 255, 255, 120 if self._hover else 65)
+
+        painter.setBrush(track)
+        painter.setPen(QPen(border, 1.2))
+        painter.drawRoundedRect(rect, radius, radius)
+
+        knob_r = radius - 3.0
+        x = knob_r + 3.0 + self._offset * (w - 2.0 * (knob_r + 3.0))
+        cy = h / 2.0
+        if self._checked:
+            glow = QRadialGradient(QPointF(x, cy), knob_r * 2.1)
+            glow.setColorAt(0.0, QColor(self._accent.red(), self._accent.green(), self._accent.blue(), 110))
+            glow.setColorAt(1.0, QColor(self._accent.red(), self._accent.green(), self._accent.blue(), 0))
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(glow)
+            painter.drawEllipse(QPointF(x, cy), knob_r * 2.0, knob_r * 2.0)
+        painter.setPen(QPen(QColor(0, 0, 0, 70), 1.0))
+        painter.setBrush(QColor("#FFFFFF"))
+        painter.drawEllipse(QPointF(x, cy), knob_r, knob_r)
+        painter.end()
