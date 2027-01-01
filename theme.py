@@ -11,6 +11,9 @@ MUTED = "#8A90A0"
 GREEN = "#10B981"
 BLUE = "#3B82F6"
 DANGER = "#F87171"
+CORAL = "#F87171"
+STATE_ON = "#10B981"
+STATE_OFF = "#F87171"
 
 DEFAULT_ACCENT = "#EC4899"
 DEFAULT_ACCENT2 = "#8B5CF6"
@@ -134,20 +137,183 @@ QLabel#sidebarSign {{
     padding-left: 2px;
 }}
 QFrame#card {{
-    background-color: rgba(17, 19, 27, {CARD_ALPHA});
-    border: 1px solid {white_border(23)};
-    border-radius: 14px;
+    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+        stop:0 rgba(24, 28, 44, 208), stop:0.55 rgba(15, 18, 29, 196), stop:1 rgba(11, 14, 23, 188));
+    border: 1px solid {rgba(accent, 74)};
+    border-radius: 16px;
 }}
 QFrame#card:hover {{
-    border: 1px solid {accent_hover};
+    border: 1px solid {rgba(accent, 195)};
+    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+        stop:0 rgba(30, 36, 56, 218), stop:0.55 rgba(19, 23, 37, 206), stop:1 rgba(14, 18, 29, 198));
 }}
 QFrame#miniCard {{
-    background-color: rgba(17, 19, 27, 200);
-    border: 1px solid {white_border(23)};
-    border-radius: 12px;
+    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+        stop:0 rgba(22, 26, 40, 198), stop:1 rgba(12, 15, 24, 182));
+    border: 1px solid {rgba(accent, 58)};
+    border-radius: 14px;
 }}
 QFrame#miniCard:hover {{
-    border: 1px solid {rgba(accent, 140)};
+    border: 1px solid {rgba(accent, 180)};
+    background-color: rgba(24, 29, 46, 210);
+}}
+QFrame#hudBar {{
+    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 rgba(18, 22, 36, 200), stop:0.5 rgba(24, 28, 46, 188), stop:1 rgba(14, 18, 30, 198));
+    border: 1px solid {rgba(accent, 82)};
+    border-radius: 16px;
+}}
+QFrame#hudBar:hover {{
+    border: 1px solid {rgba(accent, 150)};
+}}
+QFrame#telemetryBar {{
+    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 rgba(16, 20, 32, 196), stop:0.5 rgba(22, 27, 44, 184), stop:1 rgba(13, 17, 28, 196));
+    border: 1px solid {rgba(accent, 70)};
+    border-radius: 16px;
+}}
+QFrame#pingBar {{
+    background-color: rgba(9, 12, 20, 150);
+    border: 1px solid {white_border(28)};
+    border-radius: 12px;
+}}
+QFrame#ccTabBar {{
+    background-color: rgba(13, 16, 26, 205);
+    border: 1px solid {rgba(accent, 65)};
+    border-radius: 13px;
+}}
+QPushButton#ccTab {{
+    border: 1px solid transparent;
+    background: transparent;
+    color: {MUTED};
+    border-radius: 10px;
+    padding: 8px 14px;
+    font-size: {fs(12)}px;
+    font-weight: 700;
+}}
+QPushButton#ccTab:hover {{
+    background: rgba(255, 255, 255, 16);
+    color: {tcol};
+}}
+QPushButton#ccTab:checked {{
+    background: {rgba(accent, 70)};
+    border: 1px solid {rgba(accent, 185)};
+    color: #FFFFFF;
+}}
+QLabel#hudBadge {{
+    font-size: {fs(12)}px;
+    font-weight: 700;
+    color: #FFFFFF;
+    background: {rgba(accent, 52)};
+    border: 1px solid {rgba(accent, 160)};
+    border-radius: 10px;
+    padding: 5px 11px;
+}}
+QLabel#hudStatus {{
+    font-size: {fs(11)}px;
+    font-weight: 600;
+    color: {MUTED};
+    background: rgba(13, 16, 26, 140);
+    border: 1px solid {white_border(30)};
+    border-radius: 10px;
+    padding: 5px 10px;
+}}
+QLabel#hudStatus[state="on"] {{
+    color: #A7F3D0;
+    border: 1px solid rgba(16, 185, 129, 130);
+    background: rgba(16, 185, 129, 34);
+}}
+QLabel#hudStatus[state="off"] {{
+    color: #FECACA;
+    border: 1px solid rgba(248, 113, 113, 120);
+    background: rgba(248, 113, 113, 30);
+}}
+QLabel#toggleState {{
+    font-size: {fs(11)}px;
+    font-weight: 800;
+    letter-spacing: 0.6px;
+    border-radius: 8px;
+    padding: 3px 7px;
+    min-width: 30px;
+}}
+QLabel#toggleState[state="on"] {{
+    color: #052E22;
+    background: {STATE_ON};
+    border: 1px solid #6EE7B7;
+}}
+QLabel#toggleState[state="off"] {{
+    color: #2B0509;
+    background: {STATE_OFF};
+    border: 1px solid #FCA5A5;
+}}
+QPushButton#hudGear {{
+    border: 1px solid {rgba(accent, 130)};
+    background: {rgba(accent, 34)};
+    border-radius: 11px;
+    color: #FFFFFF;
+    font-size: {fs(16)}px;
+    font-weight: 700;
+    padding: 0px;
+}}
+QPushButton#hudGear:hover {{
+    background: {rgba(accent, 78)};
+    border-color: {rgba(accent, 230)};
+}}
+QPushButton#compactBtn {{
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+        stop:0 rgba(30, 36, 54, 205), stop:1 rgba(17, 21, 34, 190));
+    border: 1px solid {rgba(accent, 110)};
+    border-radius: 11px;
+    padding: 8px 14px;
+    font-size: {fs(12)}px;
+    font-weight: 700;
+    color: {tcol};
+}}
+QPushButton#compactBtn:hover {{
+    border-color: {rgba(accent, 225)};
+    background: rgba(36, 43, 64, 220);
+}}
+QPushButton#compactBtn:disabled {{
+    color: #5A6070;
+    border-color: #232833;
+}}
+QPushButton#compactAccent {{
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+        stop:0 {rgba(accent, 75)}, stop:1 {rgba(accent, 32)});
+    border: 1px solid {rgba(accent, 190)};
+    border-radius: 11px;
+    padding: 8px 14px;
+    font-size: {fs(12)}px;
+    font-weight: 700;
+    color: #FFFFFF;
+}}
+QPushButton#compactAccent:hover {{
+    background: {rgba(accent, 110)};
+    border-color: {rgba(accent, 245)};
+}}
+QLabel#pingName {{
+    font-size: {fs(10)}px;
+    font-weight: 600;
+    color: {MUTED};
+    background: transparent;
+}}
+QLabel#pingValue {{
+    font-size: {fs(12)}px;
+    font-weight: 800;
+    background: transparent;
+}}
+QLabel#pingValue[state="ok"] {{ color: #34D399; }}
+QLabel#pingValue[state="warn"] {{ color: #FBBF24; }}
+QLabel#pingValue[state="bad"] {{ color: #F87171; }}
+QLabel#pingValue[state="idle"] {{ color: {MUTED}; }}
+QLabel#strategyOriginal {{
+    font-size: {fs(10)}px;
+    color: {MUTED};
+    background: transparent;
+}}
+QLabel#telegramDot {{
+    font-size: {fs(12)}px;
+    background: transparent;
 }}
 QLabel#appTitle {{
     font-size: {fs(14)}px;
@@ -491,6 +657,26 @@ QPushButton#segBtn:checked:hover {{
     background: {accent};
     color: #FFFFFF;
 }}
+QPushButton#segBtn[stateRole="on"]:checked {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #34D399, stop:1 #059669);
+    color: #04231A;
+    border: 1px solid #6EE7B7;
+    font-weight: 800;
+}}
+QPushButton#segBtn[stateRole="on"]:checked:hover {{
+    background: #34D399;
+    color: #04231A;
+}}
+QPushButton#segBtn[stateRole="off"]:checked {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #FB7185, stop:1 #E11D48);
+    color: #2A0509;
+    border: 1px solid #FCA5A5;
+    font-weight: 800;
+}}
+QPushButton#segBtn[stateRole="off"]:checked:hover {{
+    background: #FB7185;
+    color: #2A0509;
+}}
 QPushButton#segBtn:disabled {{
     color: #5A6070;
 }}
@@ -624,5 +810,43 @@ QMessageBox QPushButton:hover {{
 QMessageBox QPushButton:default {{
     background: {rgba(accent, 55)};
     border-color: {accent};
+}}
+
+QDialog#controlCenter {{
+    background: transparent;
+}}
+QFrame#ccRoot {{
+    background-color: transparent;
+    border: none;
+}}
+QLabel#ccTitle {{
+    font-size: {fs(15)}px;
+    font-weight: 800;
+    color: #FFFFFF;
+    letter-spacing: 0.4px;
+    background: transparent;
+}}
+QLabel#ccSubTitle {{
+    font-size: {fs(11)}px;
+    color: {MUTED};
+    background: transparent;
+}}
+QLineEdit#quickSiteInput {{
+    background: rgba(10, 13, 21, 205);
+    border: 1px solid {rgba(accent, 100)};
+    border-radius: 10px;
+    padding: 9px 12px;
+    font-size: {fs(13)}px;
+    color: {tcol};
+    selection-background-color: {rgba(accent, 90)};
+}}
+QLineEdit#quickSiteInput:focus {{
+    border-color: {rgba(accent, 220)};
+}}
+QLabel#quickSiteResult {{
+    font-size: {fs(11)}px;
+    font-weight: 600;
+    color: {MUTED};
+    background: transparent;
 }}
 """

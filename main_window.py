@@ -1,14 +1,16 @@
 # -*- coding: utf-8 -*-
 """Главное окно Zapret Control: единое окно 880x640 с левой боковой панелью.
 
-Страницы (QStackedWidget): Главная, Диагностика и Логи, Списки и Фильтры,
-Пресеты, Оформление, Telegram.
-Сворачиваемое левое меню, модальные «Системные настройки» под шестерёнкой,
-сворачивание в трей, автозапуск с Автонастройкой, два канала обновлений
-(движок zapret и оболочка .exe).
+Основные вкладки (QStackedWidget): Главная, Оформление, Telegram.
+Технические разделы (Списки и Стратегии, Диагностика и Сеть, Система и
+Установка) находятся в модальном окне «Центр управления» под шестерёнкой (⚙).
+Сворачиваемое левое меню, HUD-главная с Цензор-тян, живой пинг, Watchdog
+службы, выбор стратегии из трея, автозапуск с Автонастройкой, два канала
+обновлений (движок zapret и оболочка .exe).
 """
 
 import os
+import time
 
 from PySide6.QtCore import (
     QEasingCurve,
@@ -25,7 +27,6 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
-    QComboBox,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -41,6 +42,7 @@ from PySide6.QtWidgets import (
 
 import autostart
 import autotest
+import bat_parser
 import config
 import icons
 import install_manager
@@ -48,8 +50,9 @@ import services
 import theme
 import updater
 import visuals
+from control_center import ControlCenterDialog
+from diagnostics_page import PING_TARGETS, probe_service
 from logger import log_event
-from system_settings_dialog import SystemSettingsDialog
 from update_dialog import UpdateDialog
 from visuals import NeonPanel
 from widgets import PowerButton, TitleBar, ToggleSwitch
@@ -79,9 +82,6 @@ class Worker(QThread):
 class MainWindow(QWidget):
     NAV_ITEMS = [
         ("Главная", "home"),
-        ("Диагностика и Логи", "diag"),
-        ("Списки и Фильтры", "lists"),
-        ("Пресеты", "presets"),
         ("Оформление", "visual"),
         ("Telegram", "telegram"),
     ]
@@ -116,7 +116,13 @@ class MainWindow(QWidget):
         self._tray_notified = False
         self._tray = None
         self._tray_menu = None
+        self._tray_strategy_menu = None
         self._hide_anim = None
+        self._control_center = None
+        self._watchdog_failures = 0
+        self._watchdog_restart_at = 0.0
+        self._ping_busy = False
+        self._ping_worker = None
 
         try:
             updater.cleanup_stale_update()
@@ -142,7 +148,13 @@ class MainWindow(QWidget):
         self._poll_timer.timeout.connect(self._poll_status)
         self._poll_timer.start()
 
+        self._ping_timer = QTimer(self)
+        self._ping_timer.setInterval(15000)
+        self._ping_timer.timeout.connect(self._refresh_ping)
+        self._ping_timer.start()
+
         QTimer.singleShot(200, self._poll_status)
+        QTimer.singleShot(900, self._refresh_ping)
         QTimer.singleShot(400, self._refresh_autostart_state)
         QTimer.singleShot(600, self._check_updates_async)
         QTimer.singleShot(1200, self._ensure_engine_async)
@@ -251,9 +263,9 @@ class MainWindow(QWidget):
         self.title_bar.minimize_clicked.connect(self.showMinimized)
         self.title_bar.close_clicked.connect(self._quit)
         self.title_bar.update_clicked.connect(self._install_update)
-        self.title_bar.gear_clicked.connect(self._open_system_settings)
+        self.title_bar.gear_clicked.connect(lambda: self._open_control_center(0))
         if self.title_bar.gear_btn is not None:
-            self.title_bar.gear_btn.setToolTip("Системные настройки")
+            self.title_bar.gear_btn.setToolTip("Центр управления (⚙)")
         right.addWidget(self.title_bar)
 
         self.stack = QStackedWidget()
@@ -262,27 +274,16 @@ class MainWindow(QWidget):
         right.addWidget(self.stack, 1)
         root_layout.addLayout(right, 1)
 
-        # Страницы
-        from diagnostics_page import DiagnosticsPage
-        from lists_page import ListsPage
-        from presets_page import PresetsPage
+        # Страницы: только 3 основные вкладки; остальное — в «Центре управления»
         from telegram_page import TelegramPage
         from visual_page import VisualPage
 
         self.home_page = self._build_home_page()
-        self.diagnostics_page = DiagnosticsPage(self._theme_id, self._animated, self._accent)
-        self.lists_page = ListsPage(self._selected_profile)
-        self.lists_page.settings_applied.connect(self._poll_status)
-        self.presets_page = PresetsPage()
-        self.presets_page.settings_applied.connect(self._poll_status)
         self.visual_page = VisualPage(self._visual)
         self.visual_page.visual_changed.connect(self._on_visual_changed)
         self.telegram_page = TelegramPage()
 
         self.stack.addWidget(self.home_page)
-        self.stack.addWidget(self.diagnostics_page)
-        self.stack.addWidget(self.lists_page)
-        self.stack.addWidget(self.presets_page)
         self.stack.addWidget(self.visual_page)
         self.stack.addWidget(self.telegram_page)
 
@@ -290,79 +291,177 @@ class MainWindow(QWidget):
         self.stack.setCurrentIndex(0)
         self._set_sidebar_collapsed(self._sidebar_collapsed, animate=False, save=False)
 
+    def _base_theme_colors(self) -> dict:
+        return visuals.theme_colors(self._theme_id, self._accent)
+
     def _build_home_page(self) -> QWidget:
         page = QWidget()
         page.setObjectName("page")
         page.setAttribute(Qt.WA_TranslucentBackground, True)
         content = QVBoxLayout(page)
-        content.setContentsMargins(28, 6, 28, 24)
-        content.setSpacing(6)
+        content.setContentsMargins(22, 6, 22, 18)
+        content.setSpacing(10)
 
-        content.addStretch(1)
+        colors = self._base_theme_colors()
+
+        # --- Верхняя панель HUD -------------------------------------------------
+        hud = QFrame()
+        hud.setObjectName("hudBar")
+        hud.setFixedHeight(58)
+        hud_layout = QHBoxLayout(hud)
+        hud_layout.setContentsMargins(12, 8, 10, 8)
+        hud_layout.setSpacing(8)
+
+        self.strategy_badge = QLabel("Стратегия —")
+        self.strategy_badge.setObjectName("hudBadge")
+        hud_layout.addWidget(self.strategy_badge)
+
+        self.hud_status = QLabel("Проверка…")
+        self.hud_status.setObjectName("hudStatus")
+        self.hud_status.setProperty("state", "off")
+        hud_layout.addWidget(self.hud_status)
+
+        hud_layout.addStretch(1)
+
+        self.home_autostart_label = QLabel("Автозапуск с Windows")
+        self.home_autostart_label.setObjectName("hintText")
+        hud_layout.addWidget(self.home_autostart_label)
+
+        self.autostart_switch = ToggleSwitch(False)
+        self.autostart_switch.set_accent(colors["accent"])
+        self.autostart_switch.setEnabled(False)
+        self.autostart_switch.toggled.connect(self._on_home_autostart_toggled)
+        hud_layout.addWidget(self.autostart_switch)
+
+        self.autostart_state_label = QLabel("НЕТ")
+        self.autostart_state_label.setObjectName("toggleState")
+        self.autostart_state_label.setProperty("state", "off")
+        self.autostart_state_label.setAlignment(Qt.AlignCenter)
+        self.autostart_state_label.setToolTip("Автозапуск с Windows: НЕТ")
+        hud_layout.addWidget(self.autostart_state_label)
+
+        divider = QFrame()
+        divider.setFixedSize(1, 26)
+        divider.setStyleSheet("background: rgba(255,255,255,28); border: none;")
+        hud_layout.addWidget(divider)
+
+        self.telegram_dot = QLabel("●")
+        self.telegram_dot.setObjectName("telegramDot")
+        self.telegram_dot.setStyleSheet(f"color: {theme.DANGER};")
+        hud_layout.addWidget(self.telegram_dot)
+        self.telegram_hud_label = QLabel("Telegram")
+        self.telegram_hud_label.setObjectName("hintText")
+        self.telegram_hud_label.setToolTip("Локальный прокси Telegram: остановлен")
+        hud_layout.addWidget(self.telegram_hud_label)
+
+        self.hud_gear_btn = QPushButton("⚙")
+        self.hud_gear_btn.setObjectName("hudGear")
+        self.hud_gear_btn.setFixedSize(34, 34)
+        self.hud_gear_btn.setCursor(Qt.PointingHandCursor)
+        self.hud_gear_btn.setToolTip("Центр управления: Списки и Стратегии, Диагностика, Система")
+        self.hud_gear_btn.clicked.connect(lambda: self._open_control_center(0))
+        hud_layout.addWidget(self.hud_gear_btn)
+        content.addWidget(hud)
+
+        # --- Центральная сцена --------------------------------------------------
+        center = QVBoxLayout()
+        center.setContentsMargins(0, 0, 0, 0)
+        center.setSpacing(4)
+        center.addStretch(1)
 
         self.power_btn = PowerButton()
-        self.power_btn.set_theme(visuals.theme_colors(self._theme_id, self._accent))
+        self.power_btn.set_theme(colors)
         self.power_btn.set_style(self._visual.get("power_style", visuals.DEFAULT_POWER_STYLE))
         self.power_btn.clicked.connect(self._on_toggle)
-        content.addWidget(self.power_btn, 0, Qt.AlignHCenter)
+        center.addWidget(self.power_btn, 0, Qt.AlignHCenter)
 
         self.status_label = QLabel("Проверка службы…")
         self.status_label.setObjectName("statusText")
         self.status_label.setAlignment(Qt.AlignCenter)
-        content.addWidget(self.status_label)
+        center.addWidget(self.status_label)
 
         self.sub_label = QLabel("")
         self.sub_label.setObjectName("subText")
         self.sub_label.setAlignment(Qt.AlignCenter)
-        content.addWidget(self.sub_label)
+        center.addWidget(self.sub_label)
 
         self.message_label = QLabel("")
         self.message_label.setObjectName("message")
         self.message_label.setAlignment(Qt.AlignCenter)
         self.message_label.setWordWrap(True)
         self.message_label.setFixedHeight(20)
-        content.addWidget(self.message_label)
+        center.addWidget(self.message_label)
+        center.addStretch(1)
+        content.addLayout(center, 1)
 
-        auto_row = QHBoxLayout()
-        auto_row.setSpacing(8)
-        auto_row.addStretch(1)
-        self.home_autostart_label = QLabel("Автозапуск с Windows")
-        self.home_autostart_label.setObjectName("hintText")
-        self.autostart_switch = ToggleSwitch(False)
-        self.autostart_switch.set_accent(visuals.theme_colors(self._theme_id, self._accent)["accent"])
-        self.autostart_switch.setEnabled(False)
-        self.autostart_switch.toggled.connect(self._on_home_autostart_toggled)
-        auto_row.addWidget(self.home_autostart_label)
-        auto_row.addWidget(self.autostart_switch)
-        auto_row.addStretch(1)
-        content.addLayout(auto_row)
-
-        content.addStretch(1)
-
-        card = QFrame()
-        card.setObjectName("card")
-        card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(12, 12, 12, 12)
-        card_layout.setSpacing(10)
-
-        self.profile_combo = QComboBox()
-        self.profile_combo.setObjectName("profileCombo")
-        self.profile_combo.setCursor(Qt.PointingHandCursor)
-        self.profile_combo.addItems(self._profiles)
-        if self._selected_profile in self._profiles:
-            self.profile_combo.setCurrentText(self._selected_profile)
-        self.profile_combo.currentTextChanged.connect(self._on_profile_changed)
-        card_layout.addWidget(self.profile_combo)
+        # --- Нижняя панель: Автонастройка + живой пинг --------------------------
+        bar = QFrame()
+        bar.setObjectName("telemetryBar")
+        bar.setFixedHeight(58)
+        bar_layout = QHBoxLayout(bar)
+        bar_layout.setContentsMargins(12, 8, 12, 8)
+        bar_layout.setSpacing(12)
 
         self.test_btn = QPushButton("Автонастройка")
-        self.test_btn.setObjectName("secondary")
+        self.test_btn.setObjectName("compactBtn")
         self.test_btn.setCursor(Qt.PointingHandCursor)
-        self.test_btn.setToolTip("Автоматически подобрать и применить лучший профиль")
+        self.test_btn.setToolTip("Автоматически подобрать и применить лучшую стратегию")
         self.test_btn.clicked.connect(self._on_autotest)
-        card_layout.addWidget(self.test_btn)
+        bar_layout.addWidget(self.test_btn)
 
-        content.addWidget(card)
+        bar_layout.addStretch(1)
+
+        ping_frame = QFrame()
+        ping_frame.setObjectName("pingBar")
+        ping_layout = QHBoxLayout(ping_frame)
+        ping_layout.setContentsMargins(12, 4, 12, 4)
+        ping_layout.setSpacing(16)
+        self.ping_labels = {}
+        for name, _urls in PING_TARGETS:
+            item = QHBoxLayout()
+            item.setSpacing(5)
+            dot = QLabel("●")
+            dot.setObjectName("telegramDot")
+            dot.setStyleSheet(f"color: {theme.MUTED};")
+            name_label = QLabel(name)
+            name_label.setObjectName("pingName")
+            value_label = QLabel("— мс")
+            value_label.setObjectName("pingValue")
+            value_label.setProperty("state", "idle")
+            item.addWidget(dot)
+            item.addWidget(name_label)
+            item.addWidget(value_label)
+            ping_layout.addLayout(item)
+            self.ping_labels[name] = (dot, value_label)
+        bar_layout.addWidget(ping_frame)
+        content.addWidget(bar)
+
         return page
+
+    # ------------------------------------------------------- HUD / стратегии ---
+    def _set_hud_status(self, running: bool, text: str = None) -> None:
+        state = "on" if running else "off"
+        label_text = text if text is not None else ("Запущена" if running else "Остановлена")
+        self.hud_status.setText(label_text)
+        self.hud_status.setProperty("state", state)
+        self.hud_status.style().unpolish(self.hud_status)
+        self.hud_status.style().polish(self.hud_status)
+        self.hud_status.update()
+
+    def _set_autostart_visual(self, enabled: bool) -> None:
+        self._autostart_enabled = bool(enabled)
+        self.autostart_switch.blockSignals(True)
+        self.autostart_switch.setChecked(self._autostart_enabled, emit=False)
+        self.autostart_switch.blockSignals(False)
+        if hasattr(self, "autostart_state_label"):
+            self.autostart_state_label.setText("ДА" if self._autostart_enabled else "НЕТ")
+            self.autostart_state_label.setProperty("state", "on" if self._autostart_enabled else "off")
+            self.autostart_state_label.setToolTip(
+                "Автозапуск с Windows: " + ("ДА" if self._autostart_enabled else "НЕТ")
+            )
+            self.autostart_state_label.style().unpolish(self.autostart_state_label)
+            self.autostart_state_label.style().polish(self.autostart_state_label)
+            self.autostart_state_label.update()
 
     # ------------------------------------------------------------- сайдбар ---
     def _toggle_sidebar(self) -> None:
@@ -420,14 +519,9 @@ class MainWindow(QWidget):
         for i, btn in enumerate(self._nav_buttons):
             btn.setChecked(i == index)
         self.title_bar.title_label.setText(self.NAV_ITEMS[index][0])
-        if index == 1:
-            self.diagnostics_page.refresh_if_needed()
-        elif index == 2:
-            self.lists_page.refresh()
-        elif index == 3:
-            self.presets_page.refresh()
-        elif index == 5:
+        if index == 2:
             self.telegram_page.refresh_local_ip()
+            self._update_telegram_indicator()
 
     def center_on_screen(self) -> None:
         screen = QApplication.primaryScreen()
@@ -449,7 +543,9 @@ class MainWindow(QWidget):
         act_open.triggered.connect(self.show_from_tray)
         act_toggle = menu.addAction("Включить / Выключить службу")
         act_toggle.triggered.connect(self._on_toggle)
-        act_diag = menu.addAction("Диагностика и Логи")
+        self._tray_strategy_menu = menu.addMenu("Стратегия")
+        self._rebuild_tray_strategy_menu()
+        act_diag = menu.addAction("Диагностика и Сеть")
         act_diag.triggered.connect(self._open_diagnostics)
         menu.addSeparator()
         act_quit = menu.addAction("Полный выход")
@@ -461,6 +557,36 @@ class MainWindow(QWidget):
 
         self._tray = tray
         self._tray_menu = menu
+        self._sync_tray_strategy_menu()
+
+    def _rebuild_tray_strategy_menu(self) -> None:
+        submenu = self._tray_strategy_menu
+        if submenu is None:
+            return
+        submenu.clear()
+        labels = bat_parser.strategy_labels(self._profiles)
+        for name in self._profiles:
+            action = submenu.addAction(labels.get(name, name))
+            action.setCheckable(True)
+            action.setData(name)
+            action.setToolTip(name)
+            action.triggered.connect(lambda _checked=False, p=name: self._on_tray_strategy_selected(p))
+        if not self._profiles:
+            action = submenu.addAction("Стратегии не найдены")
+            action.setEnabled(False)
+        self._sync_tray_strategy_menu()
+
+    def _sync_tray_strategy_menu(self) -> None:
+        submenu = self._tray_strategy_menu
+        if submenu is None:
+            return
+        for action in submenu.actions():
+            name = action.data()
+            if name:
+                action.setChecked(name == self._selected_profile)
+
+    def _on_tray_strategy_selected(self, name: str) -> None:
+        self._switch_strategy(name, apply_if_running=True, notify=True)
 
     def _on_tray_activated(self, reason) -> None:
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
@@ -515,7 +641,7 @@ class MainWindow(QWidget):
 
     def _open_diagnostics(self) -> None:
         self.show_from_tray()
-        self.show_page(1)
+        self._open_control_center(1)
 
     # -------------------------------------------------------------- helpers ---
     def _initial_profile(self) -> str:
@@ -528,14 +654,11 @@ class MainWindow(QWidget):
 
     def _reload_profiles(self) -> None:
         self._profiles = config.find_profiles()
-        self.profile_combo.blockSignals(True)
-        self.profile_combo.clear()
-        self.profile_combo.addItems(self._profiles)
         if self._selected_profile not in self._profiles:
             self._selected_profile = self._initial_profile()
-        if self._selected_profile in self._profiles:
-            self.profile_combo.setCurrentText(self._selected_profile)
-        self.profile_combo.blockSignals(False)
+        if self._control_center is not None:
+            self._control_center.set_profiles(self._profiles, self._selected_profile)
+        self._rebuild_tray_strategy_menu()
         self._update_sub_label()
 
     def _track(self, worker: Worker) -> None:
@@ -549,11 +672,19 @@ class MainWindow(QWidget):
         self._running = running
         self.power_btn.set_running(running)
         self.status_label.setText("Служба запущена" if running else "Служба остановлена")
+        self._set_hud_status(running)
         self._update_sub_label()
 
     def _update_sub_label(self) -> None:
         shown = self._active_profile if (self._running and self._active_profile) else self._selected_profile
-        self.sub_label.setText(f"Профиль: {shown or '—'}")
+        label = bat_parser.strategy_label(shown, self._profiles) if shown else "—"
+        original = bat_parser.strategy_original(shown, self._profiles) if shown else ""
+        self.sub_label.setText(f"Стратегия: {label}" + (f"  ·  {original}" if original else ""))
+        if hasattr(self, "strategy_badge"):
+            self.strategy_badge.setText(label)
+            self.strategy_badge.setToolTip(
+                f"Активная стратегия: {label} ({original})" if shown else "Стратегия не выбрана"
+            )
 
     def _show_message(self, text: str, error: bool = False) -> None:
         self._message_token += 1
@@ -578,7 +709,6 @@ class MainWindow(QWidget):
     def _set_busy(self, busy: bool, status_text: str = "", message: str = "") -> None:
         self._busy = busy
         self.power_btn.set_clickable(not busy)
-        self.profile_combo.setEnabled(not busy)
         self.test_btn.setEnabled(not busy)
         if busy:
             self.status_label.setText(status_text or "Выполняется…")
@@ -632,10 +762,122 @@ class MainWindow(QWidget):
             return
         state, active = result
         self._active_profile = active
-        self._apply_state(state == "RUNNING")
+        running = state == "RUNNING"
+        self._apply_state(running)
+        self._update_telegram_indicator()
+        self._check_watchdog(running)
 
     def _on_poll_done(self) -> None:
         self._polling = False
+
+    # ------------------------------------------------------------ watchdog ---
+    def _check_watchdog(self, running: bool) -> None:
+        if not self._visual.get("watchdog", False) or self._busy:
+            self._watchdog_failures = 0
+            return
+        if not running:
+            self._watchdog_failures = 0
+            return
+        if getattr(services, "psutil", None) is None:
+            return
+        try:
+            alive = services.winws_running()
+        except Exception:  # noqa: BLE001
+            alive = True
+        if alive:
+            self._watchdog_failures = 0
+            return
+        self._watchdog_failures += 1
+        if self._watchdog_failures < 2:
+            return
+        now = time.monotonic()
+        if now - self._watchdog_restart_at < 30.0:
+            return
+        self._watchdog_restart_at = now
+        self._watchdog_failures = 0
+        log_event("Watchdog: winws2.exe не найден при запущенной службе — перезапуск", "warn")
+        self._run_task(
+            "Watchdog: перезапуск службы…",
+            "Watchdog: winws2.exe завершился — перезапускаю службу zapret…",
+            lambda _p: services.restart_service(),
+            on_success=lambda _r: None,
+            done_text="Watchdog: служба zapret перезапущена",
+        )
+
+    def _update_telegram_indicator(self) -> None:
+        if not hasattr(self, "telegram_dot"):
+            return
+        running = False
+        try:
+            running = bool(self.telegram_page.manager.is_running())
+        except Exception:  # noqa: BLE001
+            running = False
+        color = "#34D399" if running else theme.DANGER
+        self.telegram_dot.setStyleSheet(f"color: {color};")
+        self.telegram_dot.setToolTip(
+            "Локальный прокси Telegram: " + ("запущен" if running else "остановлен")
+        )
+        self.telegram_hud_label.setToolTip(
+            "Локальный прокси Telegram: " + ("запущен" if running else "остановлен")
+        )
+
+    # ------------------------------------------------------------ живой пинг ---
+    def _refresh_ping(self) -> None:
+        if self._ping_busy:
+            return
+        self._ping_busy = True
+
+        def job(_progress):
+            result = {}
+            for name, urls in PING_TARGETS:
+                result[name] = probe_service(urls, timeout=4.0)
+            return result
+
+        worker = Worker(job, self)
+        worker.succeeded.connect(self._on_ping_result)
+        worker.failed.connect(lambda _msg: self._on_ping_failed())
+        worker.finished.connect(self._on_ping_done)
+        self._ping_worker = worker
+        self._track(worker)
+        worker.start()
+
+    def _on_ping_done(self) -> None:
+        self._ping_busy = False
+        self._ping_worker = None
+
+    def _on_ping_failed(self) -> None:
+        for dot, value in getattr(self, "ping_labels", {}).values():
+            dot.setStyleSheet(f"color: {theme.DANGER};")
+            value.setText("— мс")
+            value.setProperty("state", "bad")
+            value.style().unpolish(value)
+            value.style().polish(value)
+
+    def _on_ping_result(self, result: dict) -> None:
+        for name, (dot, value) in getattr(self, "ping_labels", {}).items():
+            ms = result.get(name)
+            if ms is None:
+                state = "bad"
+                color = theme.DANGER
+                text = "нет"
+            elif ms < 350:
+                state = "ok"
+                color = "#34D399"
+                text = f"{ms} мс"
+            elif ms < 900:
+                state = "warn"
+                color = "#FBBF24"
+                text = f"{ms} мс"
+            else:
+                state = "bad"
+                color = "#F87171"
+                text = f"{ms} мс"
+            dot.setStyleSheet(f"color: {color};")
+            value.setText(text)
+            value.setProperty("state", state)
+            value.style().unpolish(value)
+            value.style().polish(value)
+            value.update()
 
     # ------------------------------------------------------------ служба ---
     def _on_toggle(self) -> None:
@@ -660,13 +902,14 @@ class MainWindow(QWidget):
         if not os.path.isfile(bat):
             self._show_message(f"Профиль не найден: {profile}", error=True)
             return
-        log_event(f"Запуск службы zapret с профилем: {profile}", "service")
+        label = bat_parser.strategy_label(profile, self._profiles)
+        log_event(f"Запуск службы zapret: {label} ({profile})", "service")
         self._run_task(
             "Запуск службы…",
-            f"Устанавливаю службу с профилем {profile}…",
+            f"Устанавливаю службу: {label} ({profile})…",
             lambda _p: services.install_and_start(bat),
             on_success=lambda _r: self._after_start(profile),
-            done_text=f"Служба запущена · {profile}",
+            done_text=f"Служба запущена · {label}",
         )
 
     def _after_start(self, profile: str) -> None:
@@ -678,11 +921,40 @@ class MainWindow(QWidget):
             return
         self._selected_profile = name
         self._settings.setValue("profile", name)
-        self.lists_page.set_selected_profile(name)
+        if self._control_center is not None:
+            self._control_center.lists_page.set_selected_profile(name)
+        self._sync_tray_strategy_menu()
         self._update_sub_label()
-        log_event(f"Выбран профиль: {name}", "info")
+        label = bat_parser.strategy_label(name, self._profiles)
+        log_event(f"Выбрана стратегия: {label} ({name})", "info")
         if self._running and not self._busy and self._active_profile and name != self._active_profile:
-            self._show_message("Профиль применится при следующем включении службы")
+            self._show_message(f"{label}: применится при переключении или следующем включении службы")
+
+    def _switch_strategy(self, name: str, apply_if_running: bool = True, notify: bool = False) -> None:
+        if not name or name not in self._profiles:
+            return
+        if name != self._selected_profile:
+            self._on_profile_changed(name)
+        if self._control_center is not None:
+            self._control_center.set_selected_profile(name)
+        if not (apply_if_running and self._running and not self._busy):
+            if notify:
+                label = bat_parser.strategy_label(name, self._profiles)
+                self._notify(f"Стратегия переключена: {label}" if not self._running else "Стратегия изменится при следующем включении")
+            return
+        bat = os.path.join(config.ROOT_DIR, name)
+        if not os.path.isfile(bat):
+            self._show_message(f"Файл стратегии не найден: {name}", error=True)
+            return
+        label = bat_parser.strategy_label(name, self._profiles)
+        log_event(f"Переключение стратегии из трея: {label} ({name})", "service")
+        self._run_task(
+            "Переключение стратегии…",
+            f"Применяю {label} и перезапускаю службу…",
+            lambda _p: services.install_and_start(bat),
+            on_success=lambda _r: self._after_start(name),
+            done_text=f"Стратегия переключена · {label}",
+        )
 
     def _start_autostart_autotune(self) -> None:
         """Запуск с --autostart: через 3 секунды выполнить Автонастройку в фоне."""
@@ -726,20 +998,20 @@ class MainWindow(QWidget):
         profile = result.get("profile") or ""
         self._reload_profiles()
         if profile and profile in self._profiles:
-            self.profile_combo.blockSignals(True)
-            self.profile_combo.setCurrentText(profile)
-            self.profile_combo.blockSignals(False)
             self._selected_profile = profile
-            self.lists_page.set_selected_profile(profile)
+            if self._control_center is not None:
+                self._control_center.set_selected_profile(profile)
             self._settings.setValue("profile", profile)
+            self._sync_tray_strategy_menu()
         self._active_profile = profile
         ok = result.get("scores", {}).get(profile)
         detail = f" · {ok} OK" if ok is not None else ""
         source = " (встроенный тестер)" if result.get("fallback") else ""
-        text = f"Автонастройка: лучший профиль {profile}{detail}{source}"
+        label = bat_parser.strategy_label(profile, self._profiles) if profile else "—"
+        text = f"Автонастройка: лучшая {label}{detail}{source}"
         self._apply_state(True, initial=True)
         self._notify(text)
-        log_event(f"Автонастройка завершена: лучший профиль {profile}{detail}{source}", "ok")
+        log_event(f"Автонастройка завершена: лучшая {label} ({profile}){detail}{source}", "ok")
         self._poll_status()
 
     # --------------------------------------------------- два канала обновлений ---
@@ -881,10 +1153,7 @@ class MainWindow(QWidget):
     def _on_autostart_state_checked(self, enabled) -> None:
         if self._autostart_busy:
             return
-        self._autostart_enabled = bool(enabled)
-        self.autostart_switch.blockSignals(True)
-        self.autostart_switch.setChecked(self._autostart_enabled, emit=False)
-        self.autostart_switch.blockSignals(False)
+        self._set_autostart_visual(bool(enabled))
         self.autostart_switch.setEnabled(True)
 
     def _on_home_autostart_toggled(self, checked: bool) -> None:
@@ -911,10 +1180,7 @@ class MainWindow(QWidget):
 
     def _after_home_autostart(self, enabled) -> None:
         self._autostart_busy = False
-        self._autostart_enabled = bool(enabled)
-        self.autostart_switch.blockSignals(True)
-        self.autostart_switch.setChecked(self._autostart_enabled, emit=False)
-        self.autostart_switch.blockSignals(False)
+        self._set_autostart_visual(bool(enabled))
         self.autostart_switch.setEnabled(True)
         if self._autostart_enabled:
             mode = "свернутым в трей (--minimized)" if self._visual.get("minimized", True) else "с обычным окном"
@@ -927,31 +1193,60 @@ class MainWindow(QWidget):
 
     def _on_home_autostart_failed(self, message: str) -> None:
         self._autostart_busy = False
-        self.autostart_switch.blockSignals(True)
-        self.autostart_switch.setChecked(self._autostart_enabled, emit=False)
-        self.autostart_switch.blockSignals(False)
+        self._set_autostart_visual(self._autostart_enabled)
         self.autostart_switch.setEnabled(True)
         self._show_message(message, error=True)
         log_event(f"Ошибка автозапуска: {message}", "error")
 
-    def _open_system_settings(self) -> None:
+    # ------------------------------------------------------- Центр управления ---
+    def _open_control_center(self, tab_index: int = 0) -> None:
         if self._busy:
             return
-        dialog = SystemSettingsDialog(self._visual, self)
-        dialog.autostart_changed.connect(self._on_dialog_autostart_changed)
-        dialog.minimized_changed.connect(self._on_dialog_minimized_changed)
+        if self._control_center is None:
+            dialog = ControlCenterDialog(self._visual, self._profiles, self._selected_profile, self)
+            dialog.profile_selected.connect(self._on_profile_changed)
+            dialog.settings_applied.connect(self._on_control_center_applied)
+            dialog.settings_restored.connect(self._on_settings_restored)
+            dialog.autostart_changed.connect(self._on_dialog_autostart_changed)
+            dialog.minimized_changed.connect(self._on_dialog_minimized_changed)
+            dialog.watchdog_changed.connect(self._on_watchdog_changed)
+            self._control_center = dialog
+        else:
+            dialog = self._control_center
+            dialog.set_profiles(self._profiles, self._selected_profile)
+            dialog.set_theme(self._theme_id, self._animated, self._accent, self._visual)
+        dialog.show_tab(tab_index)
         dialog.exec()
         if dialog.relocated:
             self._real_quit()
 
+    def _open_system_settings(self) -> None:
+        self._open_control_center(2)
+
+    def _on_control_center_applied(self) -> None:
+        self._poll_status()
+
     def _on_dialog_autostart_changed(self, enabled: bool) -> None:
-        self._autostart_enabled = bool(enabled)
-        self.autostart_switch.blockSignals(True)
-        self.autostart_switch.setChecked(self._autostart_enabled, emit=False)
-        self.autostart_switch.blockSignals(False)
+        self._set_autostart_visual(bool(enabled))
+        self._autostart_switch.setEnabled(True)
 
     def _on_dialog_minimized_changed(self, minimized: bool) -> None:
         self._visual["minimized"] = bool(minimized)
+
+    def _on_watchdog_changed(self, enabled: bool) -> None:
+        self._visual["watchdog"] = bool(enabled)
+        visuals.save_settings(dict(self._visual))
+        self._watchdog_failures = 0
+        log_event("Watchdog службы: " + ("включён" if enabled else "выключен"), "info")
+
+    def _on_settings_restored(self, settings: dict) -> None:
+        data = dict(settings or {})
+        collapsed = self._visual.get("sidebar_collapsed", self._sidebar_collapsed)
+        data["sidebar_collapsed"] = collapsed
+        self._apply_visual_data(data, save=False)
+        self.visual_page.set_data(dict(self._visual))
+        self._poll_status()
+        log_event("Настройки восстановлены из ZIP-архива", "ok")
 
     def _refresh_shortcuts_async(self) -> None:
         def job(_progress):
@@ -979,22 +1274,32 @@ class MainWindow(QWidget):
     def _on_visual_changed(self, data: dict) -> None:
         collapsed = self._visual.get("sidebar_collapsed", self._sidebar_collapsed)
         minimized = self._visual.get("minimized", True)
+        watchdog = self._visual.get("watchdog", False)
+        merged = dict(data)
+        merged["sidebar_collapsed"] = collapsed
+        merged["minimized"] = minimized
+        merged.setdefault("watchdog", watchdog)
+        self._apply_visual_data(merged, save=False)
+
+    def _apply_visual_data(self, data: dict, save: bool = False) -> None:
         self._visual = dict(data)
-        self._visual["sidebar_collapsed"] = collapsed
-        self._visual["minimized"] = minimized
         self._theme_id = data.get("theme", visuals.DEFAULT_THEME)
         self._animated = bool(data.get("animated", True))
         self._accent = data.get("accent", "") or ""
+        if save:
+            visuals.save_settings(dict(self._visual))
         self.root_panel.set_visual(
-            self._theme_id, self._animated, self._accent, data.get("snow", False)
+            self._theme_id, self._animated, self._accent,
+            snow=data.get("snow", False),
+            background=data.get("background", visuals.DEFAULT_BACKGROUND),
         )
         colors = visuals.theme_colors(self._theme_id, self._accent)
         self.power_btn.set_theme(colors)
         self.power_btn.set_style(data.get("power_style", visuals.DEFAULT_POWER_STYLE))
         self.autostart_switch.set_accent(colors["accent"])
         self._apply_app_theme()
-        self.diagnostics_page.set_theme(self._theme_id, self._animated, self._accent)
-        self.presets_page.update_accent(colors["accent"])
+        if self._control_center is not None:
+            self._control_center.set_theme(self._theme_id, self._animated, self._accent, self._visual)
 
     # ------------------------------------------------------------ закрытие ---
     def _quit(self) -> None:
@@ -1009,6 +1314,7 @@ class MainWindow(QWidget):
         """Полный выход из программы (только пункт меню трея «Полный выход»)."""
         self._allow_close = True
         self._poll_timer.stop()
+        self._ping_timer.stop()
         self._stop_telegram()
         if self._tray is not None:
             self._tray.hide()

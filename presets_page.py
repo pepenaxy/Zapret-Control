@@ -194,10 +194,11 @@ def set_preset_in_list(title: str, domains: list, enable: bool):
 class PresetsPage(QWidget):
     settings_applied = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, embedded: bool = False):
         super().__init__(parent)
         self.setObjectName("page")
         self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self._embedded = bool(embedded)
 
         self._busy = False
         self._loading = False
@@ -211,20 +212,16 @@ class PresetsPage(QWidget):
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-
-        scroll = QScrollArea(self)
-        scroll.setObjectName("pageScroll")
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        scroll.viewport().setAutoFillBackground(False)
+        outer.setSpacing(8)
 
         container = QWidget()
         container.setObjectName("pageScrollContent")
         container.setAttribute(Qt.WA_TranslucentBackground, True)
         content = QVBoxLayout(container)
-        content.setContentsMargins(22, 8, 22, 10)
+        if self._embedded:
+            content.setContentsMargins(0, 0, 0, 0)
+        else:
+            content.setContentsMargins(22, 8, 22, 10)
         content.setSpacing(10)
 
         settings = visuals.load_settings()
@@ -232,16 +229,29 @@ class PresetsPage(QWidget):
 
         for preset in PRESETS:
             content.addWidget(self._build_preset_card(preset))
-        content.addStretch(1)
 
-        scroll.setWidget(container)
-        self._scroll = scroll
-        outer.addWidget(scroll, 1)
+        if self._embedded:
+            outer.addWidget(container, 1)
+            self._scroll = None
+        else:
+            content.addStretch(1)
+            scroll = QScrollArea(self)
+            scroll.setObjectName("pageScroll")
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            scroll.viewport().setAutoFillBackground(False)
+            scroll.setWidget(container)
+            self._scroll = scroll
+            outer.addWidget(scroll, 1)
 
         bottom = QWidget()
         bottom.setAttribute(Qt.WA_TranslucentBackground, True)
         bottom_layout = QVBoxLayout(bottom)
-        bottom_layout.setContentsMargins(22, 2, 22, 14)
+        if self._embedded:
+            bottom_layout.setContentsMargins(0, 2, 0, 0)
+        else:
+            bottom_layout.setContentsMargins(22, 2, 22, 14)
         bottom_layout.setSpacing(8)
 
         self.message_label = QLabel("")
@@ -280,7 +290,7 @@ class PresetsPage(QWidget):
         header.addWidget(title_label)
         header.addStretch(1)
 
-        toggle = SegmentedControl([("off", "Выкл"), ("on", "Вкл")])
+        toggle = SegmentedControl([("off", "ВЫКЛ"), ("on", "ВКЛ")])
         toggle.setMinimumWidth(136)
         toggle.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         toggle.changed.connect(

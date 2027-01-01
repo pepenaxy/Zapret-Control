@@ -2,6 +2,7 @@
 """Кнопка включения PowerButton с четырьмя визуальными стилями."""
 
 import math
+import os
 
 from PySide6.QtCore import (
     Property,
@@ -23,10 +24,12 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
+    QPixmap,
     QRadialGradient,
 )
 from PySide6.QtWidgets import QWidget
 
+import config
 import theme
 from visuals import DEFAULT_POWER_STYLE, POWER_STYLES
 
@@ -61,6 +64,13 @@ class PowerButton(QWidget):
         self._clickable = True
         self._hover = 0.0
         self._style = DEFAULT_POWER_STYLE
+        self._anime_source = None
+        self._anime_scaled = None
+        self._anime_scaled_key = None
+        self._press_clock = QElapsedTimer()
+        self._press_clock.start()
+        self._press_ms = 9999
+        self._wave_ms = 9999
 
         self._accent = QColor(theme.DEFAULT_ACCENT)
         self._accent2 = QColor(theme.DEFAULT_ACCENT2)
@@ -106,9 +116,49 @@ class PowerButton(QWidget):
 
     def set_style(self, style: str) -> None:
         style = style if style in _VALID_STYLES else DEFAULT_POWER_STYLE
-        if style != self._style:
-            self._style = style
+        changed = style != self._style
+        self._style = style
+        if style == "anime":
+            self.setFixedSize(360, 340)
+            self._load_anime_sprite()
+        else:
+            self.setFixedSize(200, 200)
+        if changed:
+            self.updateGeometry()
             self.update()
+
+    def _load_anime_sprite(self) -> None:
+        if self._anime_source is not None:
+            return
+        path = getattr(config, "CENSOR_SPRITE", "")
+        if path and os.path.isfile(path):
+            pix = QPixmap(path)
+            if not pix.isNull():
+                self._anime_source = pix
+        if self._anime_source is None:
+            fallback = os.path.join(getattr(config, "ASSET_DIR", ""), "censor_girl.png")
+            if fallback and os.path.isfile(fallback):
+                pix = QPixmap(fallback)
+                if not pix.isNull():
+                    self._anime_source = pix
+
+    def _scaled_anime(self, width: int) -> QPixmap:
+        self._load_anime_sprite()
+        if self._anime_source is None:
+            return QPixmap()
+        key = (width, self._anime_source.cacheKey())
+        if self._anime_scaled is not None and self._anime_scaled_key == key:
+            return self._anime_scaled
+        scaled = self._anime_source.scaledToWidth(width, Qt.SmoothTransformation)
+        self._anime_scaled = scaled
+        self._anime_scaled_key = key
+        return scaled
+
+    def _trigger_press(self) -> None:
+        self._press_ms = 0
+        self._wave_ms = 0
+        self._press_clock.restart()
+        self.update()
 
     def style(self) -> str:
         return self._style
@@ -128,8 +178,16 @@ class PowerButton(QWidget):
         self._hover_anim.setEndValue(target)
         self._hover_anim.start()
 
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton and self._clickable and self.rect().contains(event.position().toPoint()):
+            if self._style == "anime":
+                self._trigger_press()
+        super().mousePressEvent(event)
+
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton and self._clickable and self.rect().contains(event.position().toPoint()):
+            if self._style == "anime":
+                self._trigger_press()
             self.clicked.emit()
         super().mouseReleaseEvent(event)
 
@@ -144,6 +202,10 @@ class PowerButton(QWidget):
         cx, cy = w / 2.0, h / 2.0
         t = (self._clock.elapsed() / 1000.0) if self._clock.isValid() else 0.0
         hover = self._hover
+        if self._press_clock.isValid() and self._press_ms < 9999:
+            elapsed = self._press_clock.elapsed()
+            self._press_ms = elapsed
+            self._wave_ms = elapsed
 
         if self._running:
             base = QColor("#34D399")
@@ -402,193 +464,251 @@ class PowerButton(QWidget):
         painter.drawEllipse(QPointF(cx, cy), radius - 1.0, radius - 1.0)
         self._draw_label(painter, cx, cy, radius, "ВЫКЛЮЧИТЬ" if self._running else "ВКЛЮЧИТЬ")
 
+    ANIME_ASPECT = 1074.0 / 720.0
+    ANIME_DOME = (0.5268, 0.8038)  # центр красной кнопки на лампе в долях спрайта
+    ANIME_DOME_RX = 0.1327
+
     def _paint_anime(self, painter: QPainter, w: float, h: float, t: float, hover: float) -> None:
-        """Аниме-кнопка: маскот с хвостиками и ладошками над кнопкой БЛОК/ПУСК."""
-        cx, cy = w / 2.0, h / 2.0
-        painter.save()
-        scale = 1.0 + 0.045 * hover
-        painter.translate(cx, cy)
-        painter.scale(scale, scale)
-        painter.translate(-cx, -cy)
-
+        """Цензор-тян: растровый спрайт + послойная анимация и выпуклая кнопка на лампе."""
         running = self._running
-        if running:
-            hue_a, hue_b, hue_c = QColor("#6EE7B7"), QColor("#10B981"), QColor("#047857")
-            glow = QColor("#10B981")
-            label = "ПУСК"
-        else:
-            hue_a, hue_b, hue_c = QColor("#FF6B81"), QColor("#E11D48"), QColor("#9F1239")
-            glow = QColor("#F43F5E")
-            label = "БЛОК"
 
-        # Мягкое свечение вокруг кнопки.
-        aura = QRadialGradient(QPointF(100, 132), 88)
-        aura_alpha = (118 if running else 58) + int(20 * hover)
-        aura.setColorAt(0.0, QColor(glow.red(), glow.green(), glow.blue(), aura_alpha))
-        aura.setColorAt(0.55, QColor(glow.red(), glow.green(), glow.blue(), int(aura_alpha * 0.35)))
+        # Импульс нажатия (0..1) и расходящаяся волна.
+        press_active = self._press_ms < 460
+        press = 0.0
+        if press_active:
+            phase = max(0.0, min(1.0, self._press_ms / 460.0))
+            if phase < 0.32:
+                press = phase / 0.32
+            else:
+                press = max(0.0, 1.0 - (phase - 0.32) / 0.68)
+            press = press * press * (3.0 - 2.0 * press)
+        wave_active = self._wave_ms < 700
+        wave_phase = max(0.0, min(1.0, self._wave_ms / 700.0)) if wave_active else 1.0
+
+        # Дыхание и покачивание (живой персонаж).
+        breath = math.sin(t * 1.75)
+        sway = math.sin(t * 1.05)
+        bob = breath * 2.2
+        sway_deg = sway * 0.85
+        breath_scale = 1.0 + 0.007 * breath
+        if running:
+            breath_scale += 0.004 * math.sin(t * 2.6)
+        # Лёгкое напряжение при наведении.
+        tension_scale = 1.0 + 0.022 * hover
+        tension_deg = 0.55 * hover * math.sin(t * 3.4)
+        tension_lift = -2.4 * hover
+
+        glow = QColor("#10B981") if running else QColor("#F43F5E")
+        accent = QColor("#34D399") if running else QColor("#FF4D6D")
+
+        # Спрайт вписываем по ширине; оставляем место для свечения и волны.
+        sprite_w = int(round(w * 0.945))
+        pix = self._scaled_anime(sprite_w)
+        if pix.isNull():
+            self._paint_anime_fallback(painter, w, h, t, hover)
+            return
+        sprite_h = pix.height()
+        ox = (w - sprite_w) / 2.0
+        oy = 14.0
+
+        # Точка кнопки на лампе (в координатах виджета) для ореола/волны.
+        dome_x = ox + float(pix.width()) * self.ANIME_DOME[0]
+        dome_y = oy + float(pix.height()) * self.ANIME_DOME[1]
+        button_r = max(38.0, float(pix.width()) * 0.145)
+
+        # 1) Мягкая аура за персонажем.
+        aura_center = QPointF(dome_x, dome_y)
+        aura_r = max(w, h) * 0.58
+        pulse = 0.5 + 0.5 * math.sin(t * (2.7 if running else 2.0))
+        aura_alpha = int((150 if running else 88) * (0.72 + 0.28 * pulse) + 38 * hover)
+        aura = QRadialGradient(aura_center, aura_r)
+        aura.setColorAt(0.0, QColor(glow.red(), glow.green(), glow.blue(), max(0, min(255, aura_alpha))))
+        aura.setColorAt(0.48, QColor(glow.red(), glow.green(), glow.blue(), int(aura_alpha * 0.40)))
         aura.setColorAt(1.0, QColor(glow.red(), glow.green(), glow.blue(), 0))
+        painter.save()
         painter.setPen(Qt.NoPen)
         painter.setBrush(aura)
-        painter.drawEllipse(QPointF(100, 132), 88, 88)
-
-        outline = QPen(QColor("#1B102C"), 1.6)
-        outline.setJoinStyle(Qt.RoundJoin)
-        hair_grad = QLinearGradient(36, 30, 164, 120)
-        hair_grad.setColorAt(0.0, QColor("#A855F7"))
-        hair_grad.setColorAt(0.55, QColor("#8B5CF6"))
-        hair_grad.setColorAt(1.0, QColor("#EC4899"))
-
-        # Хвостики (pig tails) за головой.
-        left_tail = QPainterPath()
-        left_tail.moveTo(82, 40)
-        left_tail.cubicTo(58, 27, 34, 42, 38, 76)
-        left_tail.cubicTo(40, 94, 54, 101, 61, 90)
-        left_tail.cubicTo(56, 72, 67, 54, 88, 50)
-        left_tail.closeSubpath()
-        right_tail = QPainterPath()
-        right_tail.moveTo(118, 40)
-        right_tail.cubicTo(142, 27, 166, 42, 162, 76)
-        right_tail.cubicTo(160, 94, 146, 101, 139, 90)
-        right_tail.cubicTo(144, 72, 133, 54, 112, 50)
-        right_tail.closeSubpath()
-        painter.setPen(outline)
-        painter.setBrush(hair_grad)
-        painter.drawPath(left_tail)
-        painter.drawPath(right_tail)
-
-        # Бантики на хвостиках.
-        for bx in (74, 126):
-            painter.setPen(QPen(QColor("#FFFFFF"), 1.0))
-            painter.setBrush(QColor("#FDE68A"))
-            painter.drawEllipse(QPointF(bx, 44), 5.0, 4.0)
-
-        # Голова и лицо.
-        face_rect = QRectF(77, 38, 46, 45)
-        face_grad = QRadialGradient(QPointF(92, 50), 36)
-        face_grad.setColorAt(0.0, QColor("#FFF3EA"))
-        face_grad.setColorAt(1.0, QColor("#FFD7C4"))
-        painter.setPen(outline)
-        painter.setBrush(face_grad)
-        painter.drawEllipse(face_rect)
-
-        # Волосы-чёлка.
-        bangs = QPainterPath()
-        bangs.moveTo(75, 58)
-        bangs.cubicTo(76, 33, 124, 33, 125, 58)
-        bangs.lineTo(119, 49)
-        bangs.lineTo(112, 60)
-        bangs.lineTo(105, 47)
-        bangs.lineTo(100, 60)
-        bangs.lineTo(95, 47)
-        bangs.lineTo(88, 60)
-        bangs.lineTo(81, 49)
-        bangs.closeSubpath()
-        painter.setPen(outline)
-        painter.setBrush(hair_grad)
-        painter.drawPath(bangs)
-
-        # Глаза и выражение лица.
-        if running:
-            for ex in (90.0, 110.0):
-                painter.setPen(outline)
-                painter.setBrush(QColor("#FFFFFF"))
-                painter.drawEllipse(QPointF(ex, 63), 5.4, 6.2)
-                painter.setPen(Qt.NoPen)
-                painter.setBrush(QColor("#6366F1"))
-                painter.drawEllipse(QPointF(ex, 64), 3.2, 3.8)
-                painter.setBrush(QColor("#1E1B4B"))
-                painter.drawEllipse(QPointF(ex, 64.5), 1.6, 2.0)
-                painter.setBrush(QColor(255, 255, 255, 235))
-                painter.drawEllipse(QPointF(ex - 1.2, 61.8), 1.25, 1.5)
-            # Довольная улыбка.
-            painter.setPen(outline)
-            painter.setBrush(QColor("#B91C53"))
-            smile = QPainterPath()
-            smile.moveTo(93.5, 74.5)
-            smile.quadTo(100, 83.5, 106.5, 74.5)
-            smile.closeSubpath()
-            painter.drawPath(smile)
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor("#FB7185"))
-            painter.drawEllipse(QPointF(100, 79), 3.1, 1.8)
-            # Неоновый блик на щеках и волосах.
-            painter.setBrush(QColor(236, 72, 153, 100))
-            painter.drawEllipse(QPointF(83, 72), 4.0, 2.2)
-            painter.drawEllipse(QPointF(117, 72), 4.0, 2.2)
-            painter.setBrush(QColor(255, 255, 255, 190))
-            painter.drawEllipse(QPointF(86, 42), 2.1, 1.4)
-            # Искорка.
-            painter.setPen(QPen(QColor("#A7F3D0"), 1.4))
-            for angle in (0.0, math.pi / 2.0):
-                dx, dy = 4.0 * math.cos(angle), 4.0 * math.sin(angle)
-                painter.drawLine(QPointF(151 - dx, 31 - dy), QPointF(151 + dx, 31 + dy))
-        else:
-            # Прищуренные глаза, готовится нажать.
-            painter.setPen(QPen(QColor("#241533"), 2.2, Qt.SolidLine, Qt.RoundCap))
-            painter.drawLine(QPointF(84, 62), QPointF(94, 65))
-            painter.drawLine(QPointF(116, 62), QPointF(106, 65))
-            painter.setPen(QPen(QColor("#241533"), 1.4, Qt.SolidLine, Qt.RoundCap))
-            painter.drawLine(QPointF(96.5, 76), QPointF(103.5, 76))
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(244, 114, 182, 80))
-            painter.drawEllipse(QPointF(83, 71), 3.2, 1.8)
-            painter.drawEllipse(QPointF(117, 71), 3.2, 1.8)
-
-        button_cy = 135.0 if running else 132.0
-        button_r = 50.0
-        hand_y = 84.0 if running else 82.0
-
-        # Руки, уходящие за кнопку.
-        painter.setPen(QPen(QColor("#F4B8A0"), 5.4, Qt.SolidLine, Qt.RoundCap))
-        painter.drawLine(QPointF(82, 74), QPointF(74, hand_y + 2.0))
-        painter.drawLine(QPointF(118, 74), QPointF(126, hand_y + 2.0))
-
-        # Большая кнопка.
-        button_grad = QRadialGradient(QPointF(100 - button_r * 0.30, button_cy - button_r * 0.34),
-                                      button_r * 1.5)
-        button_grad.setColorAt(0.0, hue_a)
-        button_grad.setColorAt(0.55, hue_b)
-        button_grad.setColorAt(1.0, hue_c)
-        painter.setPen(QPen(QColor(255, 255, 255, 96), 1.6))
-        painter.setBrush(button_grad)
-        painter.drawEllipse(QPointF(100, button_cy), button_r, button_r)
-
-        # Внутренний контур и эффект нажатия.
-        painter.setBrush(Qt.NoBrush)
-        if running:
-            painter.setPen(QPen(QColor(255, 255, 255, 110), 2.0))
-            painter.drawEllipse(QPointF(100, button_cy + 1.5), button_r - 6.0, button_r - 7.0)
-            painter.setPen(QPen(QColor(0, 0, 0, 55), 2.4))
-            painter.drawArc(QRectF(100 - button_r + 4, button_cy - button_r + 3,
-                                   (button_r - 4) * 2, (button_r - 4) * 2),
-                            200 * 16, 140 * 16)
-        else:
-            painter.setPen(QPen(QColor(0, 0, 0, 64), 2.0))
-            painter.drawEllipse(QPointF(100, button_cy), button_r - 6.0, button_r - 6.0)
-            painter.setPen(QPen(QColor(255, 255, 255, 85), 1.2))
-            painter.drawEllipse(QPointF(100, button_cy), button_r - 1.5, button_r - 1.5)
-
-        # Надпись БЛОК / ПУСК.
-        font = QFont("Segoe UI", 16, QFont.ExtraBold)
-        font.setLetterSpacing(QFont.AbsoluteSpacing, 1.8)
-        painter.setFont(font)
-        text_rect = QRectF(100 - button_r, button_cy - button_r, button_r * 2.0, button_r * 2.0)
-        painter.setPen(QColor(0, 0, 0, 95))
-        painter.drawText(text_rect.translated(0.0, 1.6), Qt.AlignCenter, label)
-        painter.setPen(QColor("#FFFFFF"))
-        painter.drawText(text_rect, Qt.AlignCenter, label)
-
-        # Ладошки, занесённые над кнопкой.
-        for hx in (74.0, 126.0):
-            palm_rect = QRectF(hx - 10.0, hand_y - 7.0, 20.0, 13.5)
-            painter.setPen(QPen(QColor("#C98E7B"), 1.3))
-            painter.setBrush(QColor("#FFE7D9"))
-            painter.drawRoundedRect(palm_rect, 6.0, 6.0)
-            painter.setPen(QPen(QColor("#D9A18E"), 1.0))
-            painter.drawLine(QPointF(hx - 3.0, hand_y - 2.0), QPointF(hx - 3.0, hand_y + 4.0))
-            painter.drawLine(QPointF(hx + 2.0, hand_y - 2.0), QPointF(hx + 2.0, hand_y + 4.0))
-
+        painter.drawEllipse(aura_center, aura_r, aura_r)
         painter.restore()
+
+        # 2) Персонаж: покачивание, дыхание, наклон и импульс вниз.
+        press_dy = press * 7.0
+        cx_sprite = ox + pix.width() / 2.0
+        base_y = oy + pix.height() * 0.86
+        painter.save()
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        painter.translate(cx_sprite, base_y)
+        painter.rotate(sway_deg + tension_deg)
+        painter.translate(0.0, bob + tension_lift + press_dy)
+        painter.scale(breath_scale * tension_scale, breath_scale * tension_scale)
+        # лёгкое сжатие при нажатии
+        if press > 0.0:
+            painter.scale(1.0, 1.0 - 0.012 * press)
+        painter.translate(-cx_sprite, -base_y)
+        painter.drawPixmap(int(ox), int(oy), pix)
+        painter.restore()
+
+        # 3) Волна от нажатия (расходящееся неоновое кольцо).
+        if wave_active:
+            wave_r = button_r + wave_phase * 96.0
+            wave_alpha = int(215 * ((1.0 - wave_phase) ** 2))
+            if wave_alpha > 2:
+                painter.save()
+                painter.setBrush(Qt.NoBrush)
+                pen = QPen(QColor(glow.red(), glow.green(), glow.blue(), wave_alpha),
+                           3.4 * (1.0 - wave_phase) + 1.0)
+                pen.setCapStyle(Qt.RoundCap)
+                painter.setPen(pen)
+                painter.drawEllipse(QPointF(dome_x, dome_y + press_dy), wave_r, wave_r)
+                painter.restore()
+
+        # 4) Выпуклая интерактивная кнопка на золотой лампе.
+        btn_cy = dome_y + press_dy + (2.0 if running else 0.0) + press * 4.0
+        self._paint_censor_button(painter, QPointF(dome_x, btn_cy), button_r, t, hover,
+                                  running, press, accent, glow)
+
+    def _paint_censor_button(self, painter: QPainter, center: QPointF, radius: float,
+                             t: float, hover: float, running: bool, press: float,
+                             accent: QColor, glow: QColor) -> None:
+        """Объёмная круглая кнопка с неоновым свечением: «БАН ВСЕХ» / «РАЗБАН»."""
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.TextAntialiasing, True)
+        cx, cy = center.x(), center.y()
+        scale = (0.94 if press > 0.0 else 1.0) * (1.0 + 0.025 * hover)
+        if running:
+            scale *= 0.965  # вдавленное состояние
+        r = radius * scale
+
+        # Внешний неоновый ореол.
+        pulse = 0.5 + 0.5 * math.sin(t * (3.4 if running else 2.2))
+        if running:
+            halo_r = r * (2.05 + 0.32 * pulse)
+            halo_alpha = int(150 + 60 * pulse + 30 * hover)
+            for k, a_mul in ((1.0, 1.0), (0.72, 0.65), (0.5, 0.35)):
+                grad = QRadialGradient(center, halo_r * k)
+                grad.setColorAt(0.0, QColor(glow.red(), glow.green(), glow.blue(),
+                                             max(0, min(255, int(halo_alpha * a_mul)))))
+                grad.setColorAt(0.55, QColor(glow.red(), glow.green(), glow.blue(),
+                                              max(0, min(255, int(halo_alpha * a_mul * 0.34)))))
+                grad.setColorAt(1.0, QColor(glow.red(), glow.green(), glow.blue(), 0))
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(grad)
+                painter.drawEllipse(center, halo_r * k, halo_r * k)
+            # Мягкие пульсирующие кольца ореола.
+            painter.setBrush(Qt.NoBrush)
+            for i in range(2):
+                phase = (t * 0.55 + i * 0.5) % 1.0
+                ring_r = r + 5.0 + phase * r * 0.95
+                ring_alpha = int(120 * ((1.0 - phase) ** 2))
+                if ring_alpha > 2:
+                    pen = QPen(QColor(glow.red(), glow.green(), glow.blue(), ring_alpha),
+                               1.8 * (1.0 - phase) + 0.8)
+                    painter.setPen(pen)
+                    painter.drawEllipse(center, ring_r, ring_r)
+        else:
+            halo_r = r * (1.85 + 0.22 * pulse + 0.22 * hover)
+            halo_alpha = int((130 + 42 * pulse + 55 * hover))
+            grad = QRadialGradient(center, halo_r)
+            grad.setColorAt(0.0, QColor(glow.red(), glow.green(), glow.blue(), max(0, min(255, halo_alpha))))
+            grad.setColorAt(0.5, QColor(glow.red(), glow.green(), glow.blue(), int(halo_alpha * 0.36)))
+            grad.setColorAt(1.0, QColor(glow.red(), glow.green(), glow.blue(), 0))
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(grad)
+            painter.drawEllipse(center, halo_r, halo_r)
+
+        # Тёмная окантовка-гнездо.
+        painter.setPen(QPen(QColor(20, 8, 18, 190), 2.4))
+        painter.setBrush(QColor(28, 15, 22, 200))
+        painter.drawEllipse(center, r + 3.4, r + 3.4)
+
+        # Корпус кнопки с объёмным градиентом.
+        if running:
+            base_a = QColor("#6EE7B7")
+            base_b = QColor("#10B981")
+            base_c = QColor("#047857")
+        else:
+            base_a = QColor("#FF7A7A")
+            base_b = QColor("#E11D48")
+            base_c = QColor("#8F0F2E")
+        body = QRadialGradient(QPointF(cx - r * 0.34, cy - r * 0.38), r * 1.85)
+        body.setColorAt(0.0, base_a.lighter(118 if hover > 0.2 else 106))
+        body.setColorAt(0.46, base_b)
+        body.setColorAt(1.0, base_c)
+        painter.setPen(QPen(QColor(255, 255, 255, 120 if not running else 90), 1.6))
+        painter.setBrush(body)
+        painter.drawEllipse(center, r, r)
+
+        # Блик сверху и тень снизу (выпуклость); у включённой — эффект вдавленности.
+        highlight = QRadialGradient(QPointF(cx - r * 0.30, cy - r * 0.38), r * 1.35)
+        if running:
+            highlight.setColorAt(0.0, QColor(255, 255, 255, 42))
+            highlight.setColorAt(0.42, QColor(255, 255, 255, 0))
+            highlight.setColorAt(1.0, QColor(0, 0, 0, 95))
+            painter.setBrush(highlight)
+            painter.setPen(Qt.NoPen)
+            painter.drawEllipse(center, r, r)
+            # Внутренняя тень сверху (кнопка вдавлена).
+            shadow = QRadialGradient(QPointF(cx, cy - r * 0.12), r * 1.15)
+            shadow.setColorAt(0.0, QColor(0, 0, 0, 0))
+            shadow.setColorAt(0.72, QColor(0, 0, 0, 0))
+            shadow.setColorAt(1.0, QColor(0, 0, 0, 110))
+            painter.setBrush(shadow)
+            painter.drawEllipse(center, r, r)
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(QColor(6, 78, 59, 190), 2.2))
+            painter.drawEllipse(center, r - 4.0, r - 4.0)
+            painter.setPen(QPen(QColor(167, 243, 208, 100), 1.1))
+            painter.drawEllipse(center, r - 1.2, r - 1.2)
+        else:
+            highlight.setColorAt(0.0, QColor(255, 255, 255, int(122 + 34 * hover)))
+            highlight.setColorAt(0.40, QColor(255, 255, 255, 0))
+            highlight.setColorAt(1.0, QColor(0, 0, 0, 82))
+            painter.setBrush(highlight)
+            painter.setPen(Qt.NoPen)
+            painter.drawEllipse(center, r, r)
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(QColor(255, 255, 255, int(64 + 34 * hover)), 1.3))
+            painter.drawEllipse(center, r - 1.4, r - 1.4)
+            painter.setPen(QPen(QColor(0, 0, 0, 70), 1.2))
+            painter.drawEllipse(center, r - 5.0, r - 5.0)
+
+        # Надпись.
+        if running:
+            text = "РАЗБАН"
+            font_size = max(9, int(round(r * 0.30)))
+        else:
+            text = "БАН\nВСЕХ"
+            font_size = max(9, int(round(r * 0.34)))
+        font = QFont("Segoe UI", font_size, QFont.ExtraBold)
+        font.setLetterSpacing(QFont.AbsoluteSpacing, 0.8 if running else 0.4)
+        painter.setFont(font)
+        text_rect = QRectF(cx - r, cy - r, r * 2.0, r * 2.0)
+        if running:
+            painter.setPen(QColor(2, 44, 34, 170))
+            painter.drawText(text_rect.translated(0.0, 1.4), Qt.AlignCenter, text)
+            painter.setPen(QColor("#F0FFF9"))
+            painter.drawText(text_rect, Qt.AlignCenter, text)
+        else:
+            painter.setPen(QColor(60, 0, 14, 175))
+            painter.drawText(text_rect.translated(0.0, 1.4), Qt.AlignCenter, text)
+            painter.setPen(QColor("#FFF5F5"))
+            painter.drawText(text_rect, Qt.AlignCenter, text)
+        painter.restore()
+
+    def _paint_anime_fallback(self, painter: QPainter, w: float, h: float, t: float, hover: float) -> None:
+        """Простой фоллбэк, если спрайт не найден."""
+        cx, cy = w / 2.0, h / 2.0
+        running = self._running
+        color = QColor("#10B981") if running else QColor("#F43F5E")
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(color)
+        painter.drawEllipse(QPointF(cx, cy - 10), 82, 82)
+        painter.setPen(QColor("#FFFFFF"))
+        font = QFont("Segoe UI", 14, QFont.ExtraBold)
+        painter.setFont(font)
+        painter.drawText(QRectF(cx - 82, cy - 92, 164, 164), Qt.AlignCenter,
+                         "РАЗБАН" if running else "БАН ВСЕХ")
 
     def sizeHint(self) -> QSize:
         return QSize(200, 200)

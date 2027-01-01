@@ -7,8 +7,10 @@
 """
 
 import html
+import re
 import subprocess
 import time
+from urllib.parse import urlsplit
 
 import requests
 from PySide6.QtCore import QSize, Qt, QThread, Signal
@@ -18,6 +20,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
@@ -26,6 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 import config
+import flags
 import hosts_manager
 import icons
 import logger as logger_mod
@@ -44,12 +48,21 @@ def _startupinfo():
     info.wShowWindow = 0
     return info
 
+# Лёгкие эндпоинты: YouTube проверяем через generate_204 с корректным TLS/SNI.
 SERVICES = [
-    ("YouTube", "https://www.youtube.com"),
-    ("Discord", "https://discord.com"),
-    ("Discord CDN", "https://cdn.discordapp.com"),
-    ("Telegram", "https://core.telegram.org"),
+    ("YouTube", ["https://www.youtube.com/generate_204", "https://i.ytimg.com/generate_204"]),
+    ("Discord", ["https://discord.com"]),
+    ("Discord CDN", ["https://cdn.discordapp.com"]),
+    ("Telegram", ["https://core.telegram.org"]),
 ]
+
+# Цели для живой полосы пинга на главном экране.
+PING_TARGETS = [
+    ("YouTube", ["https://www.youtube.com/generate_204", "https://i.ytimg.com/generate_204"]),
+    ("Discord", ["https://discord.com"]),
+    ("Telegram", ["https://core.telegram.org"]),
+]
+OK_STATUSES = (200, 204, 301, 302)
 
 LEVEL_COLORS = {
     "info": "#8AB4F8",
@@ -83,30 +96,95 @@ class Worker(QThread):
 #  Проверка доступности сервисов
 # --------------------------------------------------------------------------- #
 
-def probe_service(url: str, timeout: float = 3.0):
-    """Вернуть время отклика в мс или None при ошибке/таймауте."""
+def probe_service(url, timeout: float = 4.0, ok_statuses=OK_STATUSES):
+    """Вернуть время отклика в мс или None при ошибке/таймауте.
+
+    Поддерживает список резервных эндпоинтов. TLS/SNI проверяется штатно
+    (requests/urllib3), редиректы не выполняются — статусы 200/204/301/302
+    считаются рабочими.
+    """
+    urls = [url] if isinstance(url, str) else list(url or [])
+    for item in urls:
+        started = time.perf_counter()
+        try:
+            with requests.get(
+                item,
+                timeout=timeout,
+                stream=True,
+                allow_redirects=False,
+                headers={
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ZapretControl/2.2",
+                    "Accept": "*/*",
+                    "Connection": "close",
+                },
+            ) as response:
+                status = response.status_code
+                response.close()
+            if status in ok_statuses or (200 <= status < 400):
+                return int(round((time.perf_counter() - started) * 1000))
+        except (requests.RequestException, OSError):
+            continue
+    return None
+
+
+def probe_all(progress=None) -> list:
+    results = []
+    for name, urls in SERVICES:
+        if progress:
+            progress(f"Проверка {name}…")
+        ms = probe_service(urls, timeout=4.0)
+        results.append({"name": name, "url": urls[0] if urls else "", "ms": ms})
+    return results
+
+
+def normalize_domain(raw: str):
+    """Извлечь домен из строки вида 'https://example.com/path' или 'example.com'."""
+    text = (raw or "").strip()
+    if not text:
+        return "", ""
+    if "://" not in text:
+        text = "https://" + text
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return "", ""
+    host = (parts.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return "", ""
+    if not re.fullmatch(r"[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?)+", host):
+        return "", ""
+    url = f"{parts.scheme or 'https'}://{host}" + (f":{parts.port}" if parts.port else "")
+    return host, url
+
+
+def check_site_https(raw: str, timeout: float = 4.0) -> dict:
+    """Проверить доступность сайта по HTTPS. Возвращает dict с результатом."""
+    domain, url = normalize_domain(raw)
+    if not domain:
+        return {"ok": False, "domain": "", "url": "", "status": None, "ms": None,
+                "error": "Укажите корректный домен или URL (например, example.com)"}
     started = time.perf_counter()
     try:
         with requests.get(
             url,
             timeout=timeout,
             stream=True,
-            headers={"User-Agent": "Mozilla/5.0 ZapretControl/2.0"},
+            allow_redirects=False,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ZapretControl/2.2",
+                "Accept": "*/*",
+                "Connection": "close",
+            },
         ) as response:
+            status = response.status_code
             response.close()
-        return int(round((time.perf_counter() - started) * 1000))
-    except requests.RequestException:
-        return None
-
-
-def probe_all(progress=None) -> list:
-    results = []
-    for name, url in SERVICES:
-        if progress:
-            progress(f"Проверка {name}…")
-        ms = probe_service(url)
-        results.append({"name": name, "url": url, "ms": ms})
-    return results
+        ms = int(round((time.perf_counter() - started) * 1000))
+        ok = status in OK_STATUSES or (200 <= status < 400) or status in (401, 403, 404, 405)
+        return {"ok": bool(ok), "domain": domain, "url": url, "status": status, "ms": ms,
+                "error": "" if ok else f"HTTP {status}"}
+    except requests.RequestException as exc:
+        return {"ok": False, "domain": domain, "url": url, "status": None, "ms": None,
+                "error": str(exc.__class__.__name__)}
 
 
 # --------------------------------------------------------------------------- #
@@ -248,10 +326,174 @@ def run_network_doctor(report_cb=None) -> list:
 
 
 # --------------------------------------------------------------------------- #
+#  Быстрый тест и добавление сайта в список
+# --------------------------------------------------------------------------- #
+
+class QuickSiteTest(QWidget):
+    """Поле домена/URL: проверка HTTPS и добавление в list-general-user.txt в 1 клик."""
+
+    added = Signal(str)
+    settings_applied = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self._busy = False
+        self._workers = []
+        self._last_domain = ""
+        self._build_ui()
+
+    def _build_ui(self) -> None:
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.input = QLineEdit()
+        self.input.setObjectName("quickSiteInput")
+        self.input.setPlaceholderText("Домен или URL: например, rutracker.org или https://example.com/page")
+        self.input.setClearButtonEnabled(True)
+        self.input.returnPressed.connect(self._on_check)
+        self.check_btn = QPushButton("Проверить HTTPS")
+        self.check_btn.setObjectName("compactBtn")
+        self.check_btn.setCursor(Qt.PointingHandCursor)
+        self.check_btn.setToolTip("Проверить доступность сайта по HTTPS (таймаут 4 сек)")
+        self.check_btn.clicked.connect(self._on_check)
+        self.add_btn = QPushButton("Добавить в список")
+        self.add_btn.setObjectName("compactAccent")
+        self.add_btn.setCursor(Qt.PointingHandCursor)
+        self.add_btn.setToolTip("Добавить домен в list-general-user.txt и перезапустить службу")
+        self.add_btn.clicked.connect(self._on_add)
+        row.addWidget(self.input, 1)
+        row.addWidget(self.check_btn)
+        row.addWidget(self.add_btn)
+        layout.addLayout(row)
+        self.result = QLabel("Введите домен и нажмите «Проверить HTTPS» или «Добавить в список».")
+        self.result.setObjectName("quickSiteResult")
+        self.result.setWordWrap(True)
+        layout.addWidget(self.result)
+
+    def _set_result(self, text: str, color: str = "") -> None:
+        self.result.setText(text)
+        self.result.setStyleSheet(f"color: {color};" if color else "")
+
+    def _set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        self.input.setEnabled(not busy)
+        self.check_btn.setEnabled(not busy)
+        self.add_btn.setEnabled(not busy)
+
+    def _on_check(self) -> None:
+        if self._busy:
+            return
+        raw = self.input.text().strip()
+        domain, _url = normalize_domain(raw)
+        if not domain:
+            self._set_result("Укажите корректный домен или URL.", theme.DANGER)
+            return
+        self._last_domain = domain
+        self._set_busy(True)
+        self._set_result(f"Проверка {domain}…", theme.MUTED)
+        worker = Worker(lambda _p: check_site_https(raw), self)
+        worker.succeeded.connect(self._on_check_done)
+        worker.failed.connect(self._on_check_failed)
+        self._track(worker)
+        worker.start()
+
+    def _on_check_done(self, result: dict) -> None:
+        self._set_busy(False)
+        if result.get("ok"):
+            self._set_result(
+                f"{result['domain']} — доступен · HTTPS {result['status']} · {result['ms']} мс",
+                "#34D399",
+            )
+            logger_mod.log_event(
+                f"Быстрый тест: {result['domain']} доступен ({result['ms']} мс, HTTP {result['status']})",
+                "diag",
+            )
+        else:
+            self._set_result(
+                f"{result.get('domain') or self.input.text().strip()} — нет отклика: {result.get('error', 'ошибка')}",
+                theme.DANGER,
+            )
+            logger_mod.log_event(
+                f"Быстрый тест: {result.get('domain') or self.input.text().strip()} недоступен", "warn"
+            )
+
+    def _on_check_failed(self, message: str) -> None:
+        self._set_busy(False)
+        self._set_result(f"Ошибка проверки: {message}", theme.DANGER)
+
+    def _on_add(self) -> None:
+        if self._busy:
+            return
+        raw = self.input.text().strip()
+        domain, _url = normalize_domain(raw)
+        if not domain:
+            self._set_result("Укажите корректный домен или URL.", theme.DANGER)
+            return
+        self._last_domain = domain
+        self._set_busy(True)
+        self._set_result(f"Добавляю {domain} в list-general-user.txt…", theme.MUTED)
+
+        def job(_progress):
+            text = flags.read_user_list()
+            existing = {line.strip().lower() for line in text.splitlines() if line.strip()}
+            added = False
+            if domain.lower() not in existing:
+                normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+                lines = normalized.splitlines()
+                while lines and not lines[-1].strip():
+                    lines.pop()
+                lines.append(domain)
+                flags.write_user_list("\n".join(lines) + "\n")
+                added = True
+            restarted = False
+            if services.service_exists():
+                services.restart_service()
+                restarted = True
+            return {"domain": domain, "added": added, "restarted": restarted}
+
+        worker = Worker(job, self)
+        worker.succeeded.connect(self._on_add_done)
+        worker.failed.connect(self._on_add_failed)
+        self._track(worker)
+        worker.start()
+
+    def _on_add_done(self, result: dict) -> None:
+        self._set_busy(False)
+        domain = result.get("domain", "")
+        added = result.get("added")
+        restarted = result.get("restarted")
+        if added:
+            msg = f"Домен {domain} добавлен в list-general-user.txt"
+        else:
+            msg = f"Домен {domain} уже есть в list-general-user.txt"
+        if restarted:
+            msg += " · служба перезапущена"
+        self._set_result(msg, "#34D399")
+        logger_mod.log_event(msg, "ok")
+        self.added.emit(domain)
+        if restarted:
+            self.settings_applied.emit()
+
+    def _on_add_failed(self, message: str) -> None:
+        self._set_busy(False)
+        self._set_result(f"Не удалось добавить домен: {message}", theme.DANGER)
+        logger_mod.log_event(f"Не удалось добавить домен: {message}", "error")
+
+    def _track(self, worker: Worker) -> None:
+        self._workers.append(worker)
+        worker.finished.connect(lambda w=worker: self._workers.remove(w) if w in self._workers else None)
+
+
+# --------------------------------------------------------------------------- #
 #  Страница «Диагностика и Логи»
 # --------------------------------------------------------------------------- #
 
 class DiagnosticsPage(QWidget):
+    settings_applied = Signal()
+
     def __init__(self, theme_id: str, animated: bool = True, accent: str = "", parent=None):
         super().__init__(parent)
         self.setObjectName("page")
@@ -318,6 +560,21 @@ class DiagnosticsPage(QWidget):
             cards_row.addWidget(card, 1)
             self.service_cards[name] = (value_label, status_label)
         content.addLayout(cards_row)
+
+        # --- Секция 1.5: Быстрый тест и добавление сайта ------------------------
+        quick_card = QFrame()
+        quick_card.setObjectName("miniCard")
+        quick_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
+        quick_layout = QVBoxLayout(quick_card)
+        quick_layout.setContentsMargins(14, 10, 14, 10)
+        quick_layout.setSpacing(6)
+        quick_title = QLabel("Быстрый тест и добавление сайта")
+        quick_title.setObjectName("rowTitle")
+        quick_layout.addWidget(quick_title)
+        self.quick_site = QuickSiteTest()
+        self.quick_site.settings_applied.connect(self.settings_applied.emit)
+        quick_layout.addWidget(self.quick_site)
+        content.addWidget(quick_card)
 
         # --- Секция 2: Умный hosts и починка сети ------------------------------
         title2 = QLabel("Умный hosts и починка сети")

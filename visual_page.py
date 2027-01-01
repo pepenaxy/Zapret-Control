@@ -31,7 +31,7 @@ POWER_STYLE_HINTS = {
     "neon": "Неоновое кольцо: вращающаяся дуга, искра и расходящиеся волны ripple.",
     "pulse": "Кибер-радар: концентрические пульсирующие кольца и плавное неоновое дыхание.",
     "reactor": "Энергоядро: двойные встречные дуги вращения и яркое пульсирующее ядро.",
-    "anime": "Аниме-кнопка: маскот с хвостиками и ладошками над кнопкой БЛОК / ПУСК.",
+    "anime": "Цензор-тян: живой анимированный спрайт и выпуклая кнопка на лампе — «БАН ВСЕХ» / «РАЗБАН».",
 }
 
 
@@ -82,12 +82,28 @@ class VisualPage(QWidget):
         visual_layout.addWidget(visual_title)
 
         self.anim_seg = self._add_row(
-            visual_layout, "Переливающийся фон (Aurora Flow)", [("on", "вкл"), ("off", "выкл")], width=150
+            visual_layout, "Живой фон (анимация)", [("off", "ВЫКЛ"), ("on", "ВКЛ")], width=150
         )
         self.anim_seg.changed.connect(self._on_animated)
 
+        bg_row = QHBoxLayout()
+        bg_row.setSpacing(10)
+        bg_label = QLabel("Тип живого фона")
+        bg_label.setObjectName("rowTitle")
+        self.bg_combo = QComboBox()
+        self.bg_combo.setObjectName("powerStyleCombo")
+        self.bg_combo.setCursor(Qt.PointingHandCursor)
+        for key, label in visuals.BACKGROUND_TYPES:
+            self.bg_combo.addItem(label, key)
+        self.bg_combo.setFixedWidth(280)
+        self.bg_combo.currentIndexChanged.connect(self._on_background)
+        bg_row.addWidget(bg_label)
+        bg_row.addStretch(1)
+        bg_row.addWidget(self.bg_combo)
+        visual_layout.addLayout(bg_row)
+
         self.snow_seg = self._add_row(
-            visual_layout, "Новогодний режим (снежинки)", [("on", "вкл"), ("off", "выкл")], width=150
+            visual_layout, "Новогодние снежинки", [("off", "ВЫКЛ"), ("on", "ВКЛ")], width=150
         )
         self.snow_seg.changed.connect(self._on_snow)
 
@@ -213,6 +229,7 @@ class VisualPage(QWidget):
             "theme": data.get("theme", visuals.DEFAULT_THEME),
             "animated": bool(data.get("animated", True)),
             "snow": bool(data.get("snow", False)),
+            "background": data.get("background", visuals.DEFAULT_BACKGROUND),
             "power_style": data.get("power_style", visuals.DEFAULT_POWER_STYLE),
             "accent": data.get("accent", "") or "",
             "font": data.get("font", visuals.DEFAULT_FONT),
@@ -221,6 +238,7 @@ class VisualPage(QWidget):
         }
         self.anim_seg.set_value("on" if self._data["animated"] else "off", emit=False)
         self.snow_seg.set_value("on" if self._data["snow"] else "off", emit=False)
+        self._sync_bg_combo()
         self.theme_picker.set_value(self._data["theme"], emit=False)
         self._sync_accent_picker()
         self._sync_power_style_combo()
@@ -229,6 +247,15 @@ class VisualPage(QWidget):
         self.font_combo.blockSignals(False)
         self.size_seg.set_value(self._data["font_size"], emit=False)
         self._sync_text_picker()
+
+    def _sync_bg_combo(self) -> None:
+        key = self._data.get("background", visuals.DEFAULT_BACKGROUND)
+        index = self.bg_combo.findData(key)
+        if index < 0:
+            index = 0
+        self.bg_combo.blockSignals(True)
+        self.bg_combo.setCurrentIndex(index)
+        self.bg_combo.blockSignals(False)
 
     def _sync_power_style_combo(self) -> None:
         key = self._data.get("power_style", visuals.DEFAULT_POWER_STYLE)
@@ -261,12 +288,22 @@ class VisualPage(QWidget):
     def _on_animated(self, value: str) -> None:
         self._data["animated"] = value == "on"
         self._save()
-        self._show_message("Aurora Flow: " + ("включён" if self._data["animated"] else "выключен"))
+        self._show_message("Живой фон: " + ("включён" if self._data["animated"] else "выключен"))
+
+    def _on_background(self, index: int) -> None:
+        key = self.bg_combo.itemData(index)
+        if key not in {k for k, _l in visuals.BACKGROUND_TYPES}:
+            return
+        self._data["background"] = key
+        self._save()
+        label = self.bg_combo.itemText(index)
+        log_event(f"Тип живого фона: {label}", "info")
+        self._show_message(f"Тип живого фона: {label}")
 
     def _on_snow(self, value: str) -> None:
         self._data["snow"] = value == "on"
         self._save()
-        msg = "Новогодний режим (снежинки): " + ("включён" if self._data["snow"] else "выключен")
+        msg = "Новогодние снежинки: " + ("включены" if self._data["snow"] else "выключены")
         log_event(msg, "info")
         self._show_message(msg)
 

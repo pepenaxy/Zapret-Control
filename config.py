@@ -21,7 +21,7 @@ APP_REPO_API_URL = f"https://{_my_gh_host}/repos/{_my_gh_repo}/releases/latest"
 
 APP_NAME = "Zapret Control"
 APP_USER_MODEL_ID = "hussein.zapret.control.v1"
-SHELL_VERSION = "2.1.1"  # версия оболочки (сравнивается с тегом релиза APP_REPO_API_URL)
+SHELL_VERSION = "2.2.0"  # версия оболочки (сравнивается с тегом релиза APP_REPO_API_URL)
 
 FROZEN = bool(getattr(sys, "frozen", False))
 
@@ -50,8 +50,17 @@ _icon_candidates = [
 ]
 ICON_PATH = next((p for p in _icon_candidates if os.path.isfile(p)), _icon_candidates[-1])
 
+# Папка с графическими ресурсами (спрайт Цензор-тян и т.п.)
+_asset_candidates = [
+    os.path.join(RESOURCE_DIR, "assets"),
+    os.path.join(BASE_DIR, "assets"),
+]
+ASSET_DIR = next((p for p in _asset_candidates if os.path.isdir(p)), _asset_candidates[-1])
+CENSOR_SPRITE = os.path.join(ASSET_DIR, "censor_girl.png")
+
 CONFIG_JSON = os.path.join(BASE_DIR, "config.json")
 LOG_FILE = os.path.join(BASE_DIR, "zapret_control.log")
+TGLOCK_SECRET = os.path.join(BASE_DIR, "tools", "tglock.secret")
 
 BIN_DIR = os.path.join(ROOT_DIR, "bin")
 LISTS_DIR = os.path.join(ROOT_DIR, "lists")

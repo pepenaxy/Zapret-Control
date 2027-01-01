@@ -25,7 +25,7 @@ WINDOW_BG = "#0B0D12"
 # блики в глубине тёмного фона, а не заливали окно сплошным цветом.
 THEMES = {
     "pink_neon": {
-        "title": "Pink Neon",
+        "title": "Розовый Неон",
         "accent": "#EC4899",
         "accent2": "#8B5CF6",
         "glow": "#EC4899",
@@ -51,7 +51,7 @@ THEMES = {
         ],
     },
     "electric_purple": {
-        "title": "Electric Purple",
+        "title": "Электрический Фиолет",
         "accent": "#8B5CF6",
         "accent2": "#6366F1",
         "glow": "#8B5CF6",
@@ -64,7 +64,7 @@ THEMES = {
         ],
     },
     "emerald_matrix": {
-        "title": "Emerald Matrix",
+        "title": "Изумрудная Матрица",
         "accent": "#10B981",
         "accent2": "#059669",
         "glow": "#10B981",
@@ -76,10 +76,52 @@ THEMES = {
             ("#34D399", 0.55, 0.50, 0.35, 0.20, 0.16, 0.21, -0.22, 4.1, 54),
         ],
     },
+    "cyberpunk_neon": {
+        "title": "Киберпанк Неон",
+        "accent": "#06B6D4",
+        "accent2": "#EC4899",
+        "glow": "#22D3EE",
+        "bg_top": "#0A1022",
+        "bg_bottom": WINDOW_BG,
+        "spheres": [
+            ("#06B6D4", 0.16, 0.22, 0.44, 0.20, 0.18, 0.34, 0.27, 0.0, 112),
+            ("#EC4899", 0.86, 0.74, 0.42, 0.18, 0.20, -0.30, 0.26, 1.8, 104),
+            ("#7C3AED", 0.52, 0.50, 0.48, 0.22, 0.18, 0.24, -0.24, 3.4, 78),
+        ],
+    },
+    "blood_sunset": {
+        "title": "Кровавый Закат",
+        "accent": "#F43F5E",
+        "accent2": "#FB923C",
+        "glow": "#F43F5E",
+        "bg_top": "#1B0A0D",
+        "bg_bottom": WINDOW_BG,
+        "spheres": [
+            ("#F43F5E", 0.18, 0.70, 0.46, 0.20, 0.16, 0.30, 0.22, 0.0, 106),
+            ("#FB923C", 0.72, 0.28, 0.40, 0.17, 0.18, -0.26, 0.24, 2.2, 94),
+            ("#9F1239", 0.50, 0.52, 0.48, 0.20, 0.16, 0.20, -0.20, 3.9, 72),
+        ],
+    },
+    "new_year_night": {
+        "title": "Новогодняя Ночь",
+        "accent": "#38BDF8",
+        "accent2": "#A78BFA",
+        "glow": "#7DD3FC",
+        "bg_top": "#08101E",
+        "bg_bottom": WINDOW_BG,
+        "spheres": [
+            ("#38BDF8", 0.20, 0.24, 0.44, 0.18, 0.16, 0.28, 0.22, 0.0, 104),
+            ("#A78BFA", 0.82, 0.72, 0.42, 0.19, 0.18, -0.25, 0.24, 2.0, 96),
+            ("#E0F2FE", 0.56, 0.44, 0.36, 0.16, 0.14, 0.20, -0.18, 3.7, 58),
+        ],
+    },
 }
 
 DEFAULT_THEME = "pink_neon"
-THEME_ORDER = ["pink_neon", "cyber_synthwave", "electric_purple", "emerald_matrix"]
+THEME_ORDER = [
+    "cyberpunk_neon", "emerald_matrix", "blood_sunset", "new_year_night",
+    "pink_neon", "electric_purple", "cyber_synthwave",
+]
 
 # Стили кнопки включения (PowerButton)
 POWER_STYLES = [
@@ -89,6 +131,14 @@ POWER_STYLES = [
     ("anime", "Аниме-кнопка (Цензор-тян)"),
 ]
 DEFAULT_POWER_STYLE = "neon"
+
+# Типы живого фона (NeonPanel)
+BACKGROUND_TYPES = [
+    ("aurora", "Переливающаяся Аврора"),
+    ("cyber_waves", "Кибер-волны"),
+    ("star_dust", "Звёздная пыль"),
+]
+DEFAULT_BACKGROUND = "aurora"
 
 # Пресеты цвета акцента: (название, hex)
 ACCENT_PRESETS = [
@@ -158,10 +208,12 @@ def _default_settings() -> dict:
         "theme": DEFAULT_THEME,
         "animated": True,
         "snow": False,
+        "background": DEFAULT_BACKGROUND,
         "power_style": DEFAULT_POWER_STYLE,
         "sidebar_collapsed": False,
         "accent": "",
         "minimized": True,
+        "watchdog": False,
         "font": DEFAULT_FONT,
         "font_size": DEFAULT_FONT_SIZE,
         "text_color": "",
@@ -192,6 +244,10 @@ def load_settings() -> dict:
         result["animated"] = _parse_bool(data.get("animated"), result["animated"])
     if "snow" in data:
         result["snow"] = _parse_bool(data.get("snow"), result["snow"])
+    if data.get("background") in {key for key, _label in BACKGROUND_TYPES}:
+        result["background"] = data["background"]
+    if "watchdog" in data:
+        result["watchdog"] = _parse_bool(data.get("watchdog"), result["watchdog"])
     power_style = data.get("power_style")
     if power_style in {key for key, _label in POWER_STYLES}:
         result["power_style"] = power_style
@@ -249,15 +305,21 @@ def save_settings(data: dict) -> None:
             return _parse_bool(existing.get(key), default)
         return default
 
+    background = data.get("background", existing.get("background", DEFAULT_BACKGROUND))
+    if background not in {key for key, _label in BACKGROUND_TYPES}:
+        background = DEFAULT_BACKGROUND
+
     payload = {
         "theme": theme_id,
         "theme_title": THEMES[theme_id]["title"],
         "animated": bool_value("animated", True),
         "snow": bool_value("snow", False),
+        "background": background,
         "power_style": power_style,
         "sidebar_collapsed": bool_value("sidebar_collapsed", False),
         "accent": accent,
         "minimized": bool_value("minimized", True),
+        "watchdog": bool_value("watchdog", False),
         "font": font,
         "font_size": font_size,
         "text_color": text_color,
@@ -367,7 +429,8 @@ class NeonPanel(QFrame):
     SNOW_TIME_STEP = 0.033
 
     def __init__(self, theme_id: str = DEFAULT_THEME, animated: bool = True, parent=None,
-                 accent_override: str = "", snow: bool = False):
+                 accent_override: str = "", snow: bool = False,
+                 background: str = DEFAULT_BACKGROUND):
         super().__init__(parent)
         self.setObjectName("root")
         self.setAttribute(Qt.WA_TranslucentBackground, True)
@@ -375,13 +438,31 @@ class NeonPanel(QFrame):
         self._animated = bool(animated)
         self._accent_override = accent_override or ""
         self._snow = bool(snow)
+        self._background = background if background in {k for k, _l in BACKGROUND_TYPES} else DEFAULT_BACKGROUND
         self._t = 0.0
         self._snow_time = 0.0
         self._snowflakes = self._make_snowflakes()
+        self._stars = self._make_stars()
         self._timer = QTimer(self)
         self._timer.setInterval(self.FPS_INTERVAL_MS)
         self._timer.timeout.connect(self._tick)
         self._sync_timer()
+
+    @staticmethod
+    def _make_stars() -> list:
+        rnd = random.Random(20270202)
+        stars = []
+        for _ in range(140):
+            stars.append((
+                rnd.random(), rnd.random(),
+                rnd.uniform(0.7, 2.6),
+                rnd.uniform(0.004, 0.022),
+                rnd.uniform(0.0, 6.283),
+                rnd.uniform(0.6, 2.4),
+                rnd.randint(70, 230),
+                rnd.choice((0, 1, 2)),
+            ))
+        return stars
 
     @staticmethod
     def _make_snowflakes() -> list:
@@ -405,12 +486,14 @@ class NeonPanel(QFrame):
         return self._theme_id
 
     def set_visual(self, theme_id: str, animated: bool, accent_override: str = "",
-                   snow: bool = None) -> None:
+                   snow: bool = None, background: str = None) -> None:
         self._theme_id = theme_id if theme_id in THEMES else DEFAULT_THEME
         self._animated = bool(animated)
         self._accent_override = accent_override or ""
         if snow is not None:
             self._snow = bool(snow)
+        if background is not None and background in {k for k, _l in BACKGROUND_TYPES}:
+            self._background = background
         self._sync_timer()
         self.update()
 
@@ -465,39 +548,47 @@ class NeonPanel(QFrame):
         base.setColorAt(1.0, QColor(WINDOW_BG))
         painter.fillRect(rect, base)
 
-        painter.setCompositionMode(QPainter.CompositionMode_Screen)
-        painter.setPen(Qt.NoPen)
         t = self._t if self._animated else 0.0
         size = max(w, h)
-        for (hex_color, x, y, radius, amp_x, amp_y, speed_x, speed_y, phase, alpha) in data["spheres"][:3]:
-            color = QColor(hex_color)
-            cx = (x + amp_x * math.sin(t * speed_x + phase)) * w
-            cy = (y + amp_y * math.cos(t * speed_y + phase * 1.3)) * h
-            r = radius * size * (1.0 + 0.08 * math.sin(t * 0.55 + phase))
-            breathe = 0.88 + 0.12 * math.sin(t * 0.72 + phase * 0.7)
-            a0 = max(0, min(255, int(alpha * breathe)))
-            gradient = QRadialGradient(QPointF(cx, cy), r)
-            gradient.setColorAt(0.0, QColor(color.red(), color.green(), color.blue(), a0))
-            gradient.setColorAt(0.34, QColor(color.red(), color.green(), color.blue(), int(a0 * 0.44)))
-            gradient.setColorAt(0.68, QColor(color.red(), color.green(), color.blue(), int(a0 * 0.13)))
-            gradient.setColorAt(1.0, QColor(color.red(), color.green(), color.blue(), 0))
-            painter.setBrush(gradient)
-            painter.drawEllipse(QPointF(cx, cy), r, r)
-
-        # Дополнительное акцентное пятно, пересекающее окно по диагонали.
         accent_hex = theme_colors(self._theme_id, self._accent_override)["accent"]
+        accent2_hex = theme_colors(self._theme_id, self._accent_override)["accent2"]
         accent = QColor(accent_hex)
-        if accent.isValid():
-            ax = (0.50 + 0.37 * math.sin(t * 0.27 + 0.8)) * w
-            ay = (0.50 + 0.33 * math.cos(t * 0.22 + 1.4)) * h
-            ar = 0.50 * size * (1.0 + 0.10 * math.sin(t * 0.46))
-            a_blob = int(64 + 18 * math.sin(t * 0.63))
-            glow_grad = QRadialGradient(QPointF(ax, ay), ar)
-            glow_grad.setColorAt(0.0, QColor(accent.red(), accent.green(), accent.blue(), max(0, a_blob)))
-            glow_grad.setColorAt(0.45, QColor(accent.red(), accent.green(), accent.blue(), int(a_blob * 0.38)))
-            glow_grad.setColorAt(1.0, QColor(accent.red(), accent.green(), accent.blue(), 0))
-            painter.setBrush(glow_grad)
-            painter.drawEllipse(QPointF(ax, ay), ar, ar)
+        accent2 = QColor(accent2_hex)
+
+        if self._background == "cyber_waves":
+            self._paint_waves(painter, w, h, t, accent, accent2)
+        elif self._background == "star_dust":
+            self._paint_stars(painter, w, h, t, accent, accent2)
+        else:
+            painter.setCompositionMode(QPainter.CompositionMode_Screen)
+            painter.setPen(Qt.NoPen)
+            for (hex_color, x, y, radius, amp_x, amp_y, speed_x, speed_y, phase, alpha) in data["spheres"][:3]:
+                color = QColor(hex_color)
+                cx = (x + amp_x * math.sin(t * speed_x + phase)) * w
+                cy = (y + amp_y * math.cos(t * speed_y + phase * 1.3)) * h
+                r = radius * size * (1.0 + 0.08 * math.sin(t * 0.55 + phase))
+                breathe = 0.88 + 0.12 * math.sin(t * 0.72 + phase * 0.7)
+                a0 = max(0, min(255, int(alpha * breathe)))
+                gradient = QRadialGradient(QPointF(cx, cy), r)
+                gradient.setColorAt(0.0, QColor(color.red(), color.green(), color.blue(), a0))
+                gradient.setColorAt(0.34, QColor(color.red(), color.green(), color.blue(), int(a0 * 0.44)))
+                gradient.setColorAt(0.68, QColor(color.red(), color.green(), color.blue(), int(a0 * 0.13)))
+                gradient.setColorAt(1.0, QColor(color.red(), color.green(), color.blue(), 0))
+                painter.setBrush(gradient)
+                painter.drawEllipse(QPointF(cx, cy), r, r)
+
+            # Дополнительное акцентное пятно, пересекающее окно по диагонали.
+            if accent.isValid():
+                ax = (0.50 + 0.37 * math.sin(t * 0.27 + 0.8)) * w
+                ay = (0.50 + 0.33 * math.cos(t * 0.22 + 1.4)) * h
+                ar = 0.50 * size * (1.0 + 0.10 * math.sin(t * 0.46))
+                a_blob = int(64 + 18 * math.sin(t * 0.63))
+                glow_grad = QRadialGradient(QPointF(ax, ay), ar)
+                glow_grad.setColorAt(0.0, QColor(accent.red(), accent.green(), accent.blue(), max(0, a_blob)))
+                glow_grad.setColorAt(0.45, QColor(accent.red(), accent.green(), accent.blue(), int(a_blob * 0.38)))
+                glow_grad.setColorAt(1.0, QColor(accent.red(), accent.green(), accent.blue(), 0))
+                painter.setBrush(glow_grad)
+                painter.drawEllipse(QPointF(ax, ay), ar, ar)
 
         painter.setCompositionMode(QPainter.CompositionMode_SourceOver)
         if self._snow:
@@ -508,6 +599,107 @@ class NeonPanel(QFrame):
         painter.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 130), 1.2))
         painter.drawPath(path)
         painter.end()
+
+    def _paint_waves(self, painter: QPainter, w: float, h: float, t: float,
+                     accent: QColor, accent2: QColor) -> None:
+        """Кибер-волны: светящиеся синусоидальные линии и мягкие градиентные полосы."""
+        painter.setCompositionMode(QPainter.CompositionMode_Screen)
+        painter.setPen(Qt.NoPen)
+        # Мягкая цветная дымка в нижней части.
+        for hex_color, x_frac, y_frac, radius, alpha in (
+            (accent.name(), 0.24, 0.78, 0.62, 88),
+            (accent2.name(), 0.78, 0.70, 0.58, 84),
+        ):
+            c = QColor(hex_color)
+            cx, cy = x_frac * w, y_frac * h
+            r = radius * max(w, h)
+            grad = QRadialGradient(QPointF(cx, cy), r)
+            grad.setColorAt(0.0, QColor(c.red(), c.green(), c.blue(), alpha))
+            grad.setColorAt(0.5, QColor(c.red(), c.green(), c.blue(), int(alpha * 0.32)))
+            grad.setColorAt(1.0, QColor(c.red(), c.green(), c.blue(), 0))
+            painter.setBrush(grad)
+            painter.drawEllipse(QPointF(cx, cy), r, r)
+
+        painter.setBrush(Qt.NoBrush)
+        waves = 7
+        for i in range(waves):
+            phase = i * 0.9
+            base_y = h * (0.40 + 0.075 * i)
+            amp = h * (0.055 + 0.012 * i) * (1.0 + 0.16 * math.sin(t * 0.7 + phase))
+            speed = 0.55 + 0.11 * i
+            freq = 1.35 + 0.16 * i
+            if i % 2 == 0:
+                color = QColor(accent)
+            else:
+                color = QColor(accent2)
+            alpha = 90 + 30 * (i % 3)
+            path = QPainterPath()
+            steps = 48
+            for step in range(steps + 1):
+                x = w * step / steps
+                y = (base_y
+                     + amp * math.sin(x / w * math.tau * freq + t * speed + phase)
+                     + amp * 0.35 * math.sin(x / w * math.tau * (freq * 2.1) - t * speed * 0.6))
+                if step == 0:
+                    path.moveTo(x, y)
+                else:
+                    path.lineTo(x, y)
+            glow_pen = QPen(QColor(color.red(), color.green(), color.blue(), int(alpha * 0.30)), 7.0)
+            glow_pen.setCapStyle(Qt.RoundCap)
+            painter.setPen(glow_pen)
+            painter.drawPath(path)
+            core_pen = QPen(QColor(color.red(), color.green(), color.blue(), alpha), 1.7)
+            core_pen.setCapStyle(Qt.RoundCap)
+            painter.setPen(core_pen)
+            painter.drawPath(path)
+
+    def _paint_stars(self, painter: QPainter, w: float, h: float, t: float,
+                     accent: QColor, accent2: QColor) -> None:
+        """Звёздная пыль: мерцающие частицы, медленно плывущие по тёмному небу."""
+        painter.setCompositionMode(QPainter.CompositionMode_Screen)
+        painter.setPen(Qt.NoPen)
+        # Туманности.
+        for color, xf, yf, radius, alpha in (
+            (accent, 0.26, 0.30, 0.48, 46),
+            (accent2, 0.76, 0.66, 0.46, 42),
+            (QColor("#A78BFA"), 0.52, 0.50, 0.40, 28),
+        ):
+            cx = xf * w + 30 * math.sin(t * 0.2 + xf * 5)
+            cy = yf * h + 22 * math.cos(t * 0.17 + yf * 5)
+            r = radius * max(w, h)
+            grad = QRadialGradient(QPointF(cx, cy), r)
+            grad.setColorAt(0.0, QColor(color.red(), color.green(), color.blue(), alpha))
+            grad.setColorAt(0.5, QColor(color.red(), color.green(), color.blue(), int(alpha * 0.3)))
+            grad.setColorAt(1.0, QColor(color.red(), color.green(), color.blue(), 0))
+            painter.setBrush(grad)
+            painter.drawEllipse(QPointF(cx, cy), r, r)
+
+        for (x0, y0, radius, speed, phase, twinkle_speed, alpha, kind) in self._stars:
+            y = (y0 - t * speed) % 1.0
+            x = (x0 + 0.006 * math.sin(t * 0.25 + phase)) % 1.0
+            twinkle = 0.55 + 0.45 * math.sin(t * twinkle_speed + phase)
+            a = max(0, min(255, int(alpha * twinkle)))
+            px, py, r = x * w, y * h, radius
+            halo = QRadialGradient(QPointF(px, py), r * 3.2)
+            if kind == 0:
+                c = QColor(accent)
+            elif kind == 1:
+                c = QColor(accent2)
+            else:
+                c = QColor("#FFFFFF")
+            halo.setColorAt(0.0, QColor(c.red(), c.green(), c.blue(), a))
+            halo.setColorAt(0.45, QColor(c.red(), c.green(), c.blue(), int(a * 0.35)))
+            halo.setColorAt(1.0, QColor(c.red(), c.green(), c.blue(), 0))
+            painter.setBrush(halo)
+            painter.drawEllipse(QPointF(px, py), r * 3.0, r * 3.0)
+            if kind == 2 and r > 1.6:
+                pen = QPen(QColor(255, 255, 255, a), 0.9)
+                painter.setPen(pen)
+                painter.drawLine(QPointF(px - r * 2.4, py), QPointF(px + r * 2.4, py))
+                painter.drawLine(QPointF(px, py - r * 2.4), QPointF(px, py + r * 2.4))
+                painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(255, 255, 255, a))
+            painter.drawEllipse(QPointF(px, py), r, r)
 
     def _paint_snow(self, painter: QPainter, w: float, h: float) -> None:
         scale = max(0.75, min(1.2, w / 880.0))

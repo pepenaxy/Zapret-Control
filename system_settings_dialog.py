@@ -1,8 +1,10 @@
 # -*- coding: utf-8 -*-
-"""Модальное окно «Системные настройки» Zapret Control.
+"""Системные настройки Zapret Control и вкладка «Система и Установка».
 
-Содержит блоки «Автозапуск и трей» и «Папка установки», перенесённые из
-страницы «Оформление».
+Содержит блоки «Автозапуск и трей», «Watchdog (автоконтроль службы)»,
+«Резервная копия (ZIP)» и «Папка установки». Используется внутри окна
+«Центр управления» как страница, а SystemSettingsDialog оставлен для
+совместимости как отдельное модальное окно.
 """
 
 import os
@@ -14,14 +16,18 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
+    QWidget,
 )
 
 import autostart
+import backup_manager
 import config
 import install_manager
+import theme
 import visuals
 from logger import log_event
 from visuals import NeonPanel
@@ -46,22 +52,17 @@ class SettingsWorker(QThread):
             self.succeeded.emit(result)
 
 
-class SystemSettingsDialog(QDialog):
+class SystemSettingsPage(QWidget):
     autostart_changed = Signal(bool)
     minimized_changed = Signal(bool)
+    watchdog_changed = Signal(bool)
+    settings_restored = Signal(dict)
 
     def __init__(self, settings: dict = None, parent=None):
         super().__init__(parent)
-        self.setWindowFlags(Qt.FramelessWindowHint | Qt.Dialog)
+        self.setObjectName("page")
         self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.setModal(True)
-        self.setFixedSize(540, 470)
-        self.setWindowTitle("Системные настройки")
-
         self._settings = dict(settings or visuals.load_settings())
-        self._theme_id = self._settings.get("theme", visuals.DEFAULT_THEME)
-        self._animated = bool(self._settings.get("animated", True))
-        self._accent = self._settings.get("accent", "") or ""
         self._busy = False
         self._autostart_enabled = False
         self._workers = []
@@ -71,33 +72,12 @@ class SystemSettingsDialog(QDialog):
         self._build_ui()
         self._sync_autostart()
         self._refresh_install_path()
-        self._center_on_parent()
 
     # ------------------------------------------------------------------ UI ---
     def _build_ui(self) -> None:
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-
-        root = NeonPanel(self._theme_id, self._animated, self, accent_override=self._accent)
-        outer.addWidget(root)
-
-        root_layout = QVBoxLayout(root)
-        root_layout.setContentsMargins(0, 0, 0, 0)
-        root_layout.setSpacing(0)
-
-        title_bar = TitleBar(
-            "Системные настройки", f"v{config.SHELL_VERSION}",
-            with_gear=False, with_diag=False,
-        )
-        title_bar.minimize_clicked.connect(self.showMinimized)
-        title_bar.close_clicked.connect(self.reject)
-        root_layout.addWidget(title_bar)
-
-        content = QVBoxLayout()
-        content.setContentsMargins(22, 8, 22, 16)
+        content = QVBoxLayout(self)
+        content.setContentsMargins(0, 0, 0, 0)
         content.setSpacing(12)
-        root_layout.addLayout(content, 1)
 
         # --- Карточка «Автозапуск и трей» -------------------------------------
         auto_card = QFrame()
@@ -112,10 +92,10 @@ class SystemSettingsDialog(QDialog):
         auto_layout.addWidget(auto_title)
 
         self.autostart_seg = self._add_row(
-            auto_layout, "Автозапуск с Windows", [("on", "вкл"), ("off", "выкл")], width=150
+            auto_layout, "Автозапуск с Windows", [("off", "ВЫКЛ"), ("on", "ВКЛ")], width=150
         )
         self.minimized_seg = self._add_row(
-            auto_layout, "Запускать свернутым в трей", [("on", "вкл"), ("off", "выкл")], width=150
+            auto_layout, "Запускать свернутым в трей", [("off", "ВЫКЛ"), ("on", "ВКЛ")], width=150
         )
         self.autostart_seg.changed.connect(self._on_autostart)
         self.minimized_seg.changed.connect(self._on_minimized)
@@ -128,6 +108,62 @@ class SystemSettingsDialog(QDialog):
         auto_hint.setWordWrap(True)
         auto_layout.addWidget(auto_hint)
         content.addWidget(auto_card)
+
+        # --- Карточка «Watchdog» -----------------------------------------------
+        wd_card = QFrame()
+        wd_card.setObjectName("card")
+        wd_card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        wd_layout = QVBoxLayout(wd_card)
+        wd_layout.setContentsMargins(14, 12, 14, 12)
+        wd_layout.setSpacing(8)
+        wd_title = QLabel("Watchdog (автоконтроль службы)")
+        wd_title.setObjectName("cardTitle")
+        wd_layout.addWidget(wd_title)
+        self.watchdog_seg = self._add_row(
+            wd_layout, "Перезапускать службу при падении winws2.exe",
+            [("off", "ВЫКЛ"), ("on", "ВКЛ")], width=150
+        )
+        self.watchdog_seg.changed.connect(self._on_watchdog)
+        wd_hint = QLabel(
+            "Если процесс winws2.exe неожиданно завершился, приложение автоматически "
+            "перезапустит службу zapret и запишет событие в журнал."
+        )
+        wd_hint.setObjectName("hintText")
+        wd_hint.setWordWrap(True)
+        wd_layout.addWidget(wd_hint)
+        content.addWidget(wd_card)
+
+        # --- Карточка «Резервная копия (ZIP)» ----------------------------------
+        backup_card = QFrame()
+        backup_card.setObjectName("card")
+        backup_card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        backup_layout = QVBoxLayout(backup_card)
+        backup_layout.setContentsMargins(14, 12, 14, 12)
+        backup_layout.setSpacing(8)
+        backup_title = QLabel("Резервная копия и восстановление (ZIP)")
+        backup_title.setObjectName("cardTitle")
+        backup_layout.addWidget(backup_title)
+        backup_hint = QLabel(
+            "В архив попадают все пользовательские списки lists\\*.txt, config.json "
+            "и секрет Telegram tools\\tglock.secret."
+        )
+        backup_hint.setObjectName("hintText")
+        backup_hint.setWordWrap(True)
+        backup_layout.addWidget(backup_hint)
+        backup_buttons = QHBoxLayout()
+        backup_buttons.setSpacing(8)
+        self.backup_export_btn = QPushButton("Экспорт (ZIP)")
+        self.backup_export_btn.setObjectName("secondary")
+        self.backup_export_btn.setCursor(Qt.PointingHandCursor)
+        self.backup_export_btn.clicked.connect(self._export_backup)
+        self.backup_import_btn = QPushButton("Восстановить из ZIP")
+        self.backup_import_btn.setObjectName("secondary")
+        self.backup_import_btn.setCursor(Qt.PointingHandCursor)
+        self.backup_import_btn.clicked.connect(self._import_backup)
+        backup_buttons.addWidget(self.backup_export_btn)
+        backup_buttons.addWidget(self.backup_import_btn)
+        backup_layout.addLayout(backup_buttons)
+        content.addWidget(backup_card)
 
         # --- Карточка «Папка установки» ---------------------------------------
         install_card = QFrame()
@@ -192,13 +228,6 @@ class SystemSettingsDialog(QDialog):
         parent_layout.addLayout(row)
         return seg
 
-    def _center_on_parent(self) -> None:
-        parent = self.parentWidget()
-        if parent is not None and parent.window() is not None:
-            geo = parent.window().frameGeometry()
-            self.move(geo.center().x() - self.width() // 2,
-                      geo.center().y() - self.height() // 2)
-
     # ------------------------------------------------------------ автозапуск ---
     def _sync_autostart(self) -> None:
         try:
@@ -208,6 +237,9 @@ class SystemSettingsDialog(QDialog):
         self.autostart_seg.set_value("on" if self._autostart_enabled else "off", emit=False)
         self.minimized_seg.set_value(
             "on" if self._settings.get("minimized", True) else "off", emit=False
+        )
+        self.watchdog_seg.set_value(
+            "on" if self._settings.get("watchdog", False) else "off", emit=False
         )
 
     def _on_autostart(self, value: str) -> None:
@@ -274,6 +306,81 @@ class SystemSettingsDialog(QDialog):
         log_event(msg, "info")
         self._set_message(msg)
 
+    # ------------------------------------------------------------- watchdog ---
+    def _on_watchdog(self, value: str) -> None:
+        enabled = value == "on"
+        self._settings["watchdog"] = enabled
+        visuals.save_settings(self._settings)
+        msg = "Watchdog службы: " + ("включён" if enabled else "выключен")
+        log_event(msg, "info")
+        self._set_message(msg)
+        self.watchdog_changed.emit(enabled)
+
+    # ---------------------------------------------------------- бэкап ZIP ---
+    def _export_backup(self) -> None:
+        if self._busy:
+            return
+        default_dir = os.path.dirname(config.current_install_dir()) or os.path.expanduser("~")
+        suggested = os.path.join(default_dir, backup_manager.suggested_backup_name())
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Сохранить резервную копию", suggested, "ZIP-архив (*.zip)"
+        )
+        if not path:
+            return
+        if not path.lower().endswith(".zip"):
+            path += ".zip"
+        self._run(
+            "Создание резервной копии…",
+            lambda _p: backup_manager.export_backup(path),
+            self._after_export,
+        )
+
+    def _after_export(self, result: dict) -> None:
+        msg = (
+            f"Резервная копия сохранена: {os.path.basename(result.get('path', ''))} "
+            f"(списков: {result.get('lists', 0)}"
+            f"{', config.json' if result.get('has_config') else ''}"
+            f"{', tglock.secret' if result.get('has_secret') else ''})"
+        )
+        self._set_message(msg)
+        log_event(msg, "ok")
+
+    def _import_backup(self) -> None:
+        if self._busy:
+            return
+        start_dir = os.path.dirname(config.current_install_dir()) or os.path.expanduser("~")
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Выбрать архив для восстановления", start_dir, "ZIP-архив (*.zip)"
+        )
+        if not path:
+            return
+        answer = QMessageBox.question(
+            self,
+            "Восстановление из архива",
+            "Восстановить списки, config.json и секрет Telegram из выбранного архива?\n"
+            "Текущие файлы будут заменены.",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        self._run(
+            "Восстановление из архива…",
+            lambda _p: backup_manager.import_backup(path),
+            self._after_import,
+        )
+
+    def _after_import(self, result: dict) -> None:
+        self._settings = visuals.load_settings()
+        self._sync_autostart()
+        msg = (
+            f"Данные восстановлены из архива: файлов {len(result.get('files', []))} "
+            f"(списков: {result.get('lists', 0)}). Настройки применены."
+        )
+        self._set_message(msg)
+        log_event(msg, "ok")
+        self.settings_restored.emit(dict(self._settings))
+
     # ------------------------------------------------------------ папка ---
     def _refresh_install_path(self) -> None:
         if hasattr(self, "install_path_label"):
@@ -322,7 +429,12 @@ class SystemSettingsDialog(QDialog):
         msg = f"Установка перенесена в {new_dir}. Программа перезапускается…"
         self._set_message(msg)
         log_event(msg, "ok")
-        QTimer.singleShot(500, self.accept)
+        QTimer.singleShot(500, self._after_relocate)
+
+    def _after_relocate(self) -> None:
+        parent_dialog = self.window()
+        if isinstance(parent_dialog, QDialog):
+            parent_dialog.accept()
 
     # ------------------------------------------------------------ утилиты ---
     def _run(self, message: str, fn, on_success, on_fail=None) -> None:
@@ -354,21 +466,86 @@ class SystemSettingsDialog(QDialog):
             on_fail(message)
 
     def _set_controls_enabled(self, enabled: bool) -> None:
-        self.autostart_seg.setEnabled(enabled)
-        self.minimized_seg.setEnabled(enabled)
-        if hasattr(self, "open_install_btn"):
-            self.open_install_btn.setEnabled(enabled)
-            self.move_install_btn.setEnabled(enabled)
+        for name in ("autostart_seg", "minimized_seg", "watchdog_seg"):
+            widget = getattr(self, name, None)
+            if widget is not None:
+                widget.setEnabled(enabled)
+        for name in ("open_install_btn", "move_install_btn", "backup_export_btn", "backup_import_btn"):
+            widget = getattr(self, name, None)
+            if widget is not None:
+                widget.setEnabled(enabled)
 
     def _set_message(self, text: str, error: bool = False) -> None:
-        from PySide6.QtWidgets import QApplication
-        # Цвет берём из глобальной темы через стандартную палитру/константы theme.
-        import theme
         self.message_label.setStyleSheet(f"color: {theme.DANGER if error else theme.MUTED};")
         self.message_label.setText(text)
 
+    def is_busy(self) -> bool:
+        return self._busy
+
+
+class SystemSettingsDialog(QDialog):
+    """Совместимая обёртка: отдельное модальное окно «Системные настройки»."""
+
+    autostart_changed = Signal(bool)
+    minimized_changed = Signal(bool)
+    watchdog_changed = Signal(bool)
+    settings_restored = Signal(dict)
+    settings_applied = Signal()
+
+    def __init__(self, settings: dict = None, parent=None):
+        super().__init__(parent)
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.Dialog)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setModal(True)
+        self.setFixedSize(620, 640)
+        self.setWindowTitle("Системные настройки")
+
+        self._settings = dict(settings or visuals.load_settings())
+        self._theme_id = self._settings.get("theme", visuals.DEFAULT_THEME)
+        self._animated = bool(self._settings.get("animated", True))
+        self._accent = self._settings.get("accent", "") or ""
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        root = NeonPanel(self._theme_id, self._animated, self, accent_override=self._accent,
+                         background=self._settings.get("background", visuals.DEFAULT_BACKGROUND))
+        outer.addWidget(root)
+        root_layout = QVBoxLayout(root)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
+        title_bar = TitleBar(
+            "Системные настройки", f"v{config.SHELL_VERSION}",
+            with_gear=False, with_diag=False,
+        )
+        title_bar.minimize_clicked.connect(self.showMinimized)
+        title_bar.close_clicked.connect(self.reject)
+        root_layout.addWidget(title_bar)
+
+        holder = QVBoxLayout()
+        holder.setContentsMargins(22, 8, 22, 16)
+        root_layout.addLayout(holder, 1)
+        self.page = SystemSettingsPage(self._settings, self)
+        self.page.autostart_changed.connect(self.autostart_changed.emit)
+        self.page.minimized_changed.connect(self.minimized_changed.emit)
+        self.page.watchdog_changed.connect(self.watchdog_changed.emit)
+        self.page.settings_restored.connect(self.settings_restored.emit)
+        holder.addWidget(self.page)
+        self._center_on_parent()
+
+    @property
+    def relocated(self) -> bool:
+        return self.page.relocated
+
+    def _center_on_parent(self) -> None:
+        parent = self.parentWidget()
+        if parent is not None and parent.window() is not None:
+            geo = parent.window().frameGeometry()
+            self.move(geo.center().x() - self.width() // 2,
+                      geo.center().y() - self.height() // 2)
+
     def reject(self) -> None:
-        if self._busy:
-            self._set_message("Дождитесь завершения операции…")
+        if self.page.is_busy():
+            self.page._set_message("Дождитесь завершения операции…")
             return
         super().reject()

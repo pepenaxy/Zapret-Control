@@ -19,6 +19,52 @@ def _natural_key(name: str):
     return [(0, int(p)) if p.isdigit() else (1, p) for p in parts]
 
 
+# --------------------------------------------------------------------------- #
+#  Человеческие названия стратегий (general*.bat -> «Стратегия N»)
+# --------------------------------------------------------------------------- #
+
+def strategy_profiles(profiles=None) -> list:
+    """Список профилей в естественном порядке (или переданный список)."""
+    if profiles is None:
+        profiles = config.find_profiles()
+    return sorted(list(profiles), key=_natural_key)
+
+
+def strategy_labels(profiles=None) -> dict:
+    """Словарь {имя .bat: «Стратегия N»}."""
+    ordered = strategy_profiles(profiles)
+    return {name: f"Стратегия {index + 1}" for index, name in enumerate(ordered)}
+
+
+def strategy_label(name: str, profiles=None) -> str:
+    """Понятное пользователю название профиля («Стратегия N»)."""
+    if not name:
+        return "—"
+    labels = strategy_labels(profiles)
+    if name in labels:
+        return labels[name]
+    # Совпадение без учёта регистра/расширения (например, из реестра).
+    low = name.lower()
+    for key, label in labels.items():
+        if key.lower() == low or os.path.splitext(key)[0].lower() == low:
+            return label
+    return name
+
+
+def strategy_original(name: str, profiles=None) -> str:
+    """Оригинальное имя .bat для подсказки под «Стратегия N»."""
+    if not name:
+        return ""
+    labels = strategy_labels(profiles)
+    if name in labels:
+        return name
+    low = name.lower()
+    for key in labels:
+        if key.lower() == low or os.path.splitext(key)[0].lower() == low:
+            return key
+    return name
+
+
 def _read_lines(path: str) -> list:
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
         return fh.read().splitlines()

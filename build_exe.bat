@@ -26,6 +26,7 @@ python -m PyInstaller --noconfirm --clean ^
     --name ZapretControl ^
     --icon=app_icon.ico ^
     --add-data "app_icon.ico;." ^
+    --add-data "assets;assets" ^
     ZapretControl.pyw
 
 if errorlevel 1 (
@@ -37,6 +38,29 @@ if errorlevel 1 (
 
 echo.
 echo Готово: %~dp0dist\ZapretControl.exe
+
+set "TARGET_EXE=C:\ZapretControl\ZapretControl.exe"
+set "BUSY="
+sc query zapret >nul 2>&1
+if not errorlevel 1 (
+    sc query zapret | find /I "RUNNING" >nul
+    if not errorlevel 1 set "BUSY=1"
+)
+tasklist /FI "IMAGENAME eq ZapretControl.exe" /NH 2>nul | find /I "ZapretControl.exe" >nul
+if not errorlevel 1 set "BUSY=1"
+
+if defined BUSY (
+    echo [ИНФО] Служба zapret или ZapretControl.exe запущены - копирование в C:\ZapretControl пропущено.
+) else (
+    if not exist "C:\ZapretControl" mkdir "C:\ZapretControl"
+    copy /Y "dist\ZapretControl.exe" "%TARGET_EXE%" >nul
+    if errorlevel 1 (
+        echo [ПРЕДУПРЕЖДЕНИЕ] Не удалось скопировать ZapretControl.exe в %TARGET_EXE%.
+    ) else (
+        echo [OK] ZapretControl.exe скопирован в %TARGET_EXE%.
+    )
+)
+
 echo Скопируйте .exe в папку с движком zapret (bin, lists, lua, utils, service.bat)
 echo или запустите его в пустой папке - движок скачается с GitHub при первом запуске.
 echo.

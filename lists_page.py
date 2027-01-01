@@ -28,6 +28,7 @@ import network_optimizer
 import services
 import theme
 import visuals
+from diagnostics_page import QuickSiteTest
 from help_dialog import HelpDialog
 from logger import log_event
 from widgets import SegmentedControl
@@ -61,12 +62,13 @@ class Worker(QThread):
 class ListsPage(QWidget):
     settings_applied = Signal()
 
-    def __init__(self, selected_profile: str, parent=None):
+    def __init__(self, selected_profile: str, parent=None, embedded: bool = False):
         super().__init__(parent)
         self.setObjectName("page")
         self.setAttribute(Qt.WA_TranslucentBackground, True)
 
         self._selected_profile = selected_profile
+        self._embedded = bool(embedded)
         self._busy = False
         self._workers = []
 
@@ -76,7 +78,10 @@ class ListsPage(QWidget):
     # ------------------------------------------------------------------ UI ---
     def _build_ui(self) -> None:
         content = QVBoxLayout(self)
-        content.setContentsMargins(22, 8, 22, 16)
+        if self._embedded:
+            content.setContentsMargins(0, 0, 0, 0)
+        else:
+            content.setContentsMargins(22, 8, 22, 16)
         content.setSpacing(10)
 
         # --- Карточка с переключателями фильтров -----------------------------
@@ -177,7 +182,25 @@ class ListsPage(QWidget):
         editor_layout.addWidget(self.save_btn)
 
         content.addWidget(editor_card)
-        content.addStretch(1)
+
+        # --- Быстрый тест и добавление сайта в 1 клик ------------------------
+        quick_card = QFrame()
+        quick_card.setObjectName("card")
+        quick_card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        quick_layout = QVBoxLayout(quick_card)
+        quick_layout.setContentsMargins(14, 12, 14, 12)
+        quick_layout.setSpacing(8)
+        quick_title = QLabel("Быстрое добавление сайта")
+        quick_title.setObjectName("cardTitle")
+        quick_layout.addWidget(quick_title)
+        self.quick_site = QuickSiteTest()
+        self.quick_site.added.connect(self._on_site_added)
+        self.quick_site.settings_applied.connect(self.settings_applied.emit)
+        quick_layout.addWidget(self.quick_site)
+        content.addWidget(quick_card)
+
+        if not self._embedded:
+            content.addStretch(1)
 
         self.message_label = QLabel("")
         self.message_label.setObjectName("message")
@@ -210,6 +233,18 @@ class ListsPage(QWidget):
         self.ws_seg.set_value(ws_value, emit=False)
 
         self.editor.setPlainText(flags.read_user_list())
+
+    def _on_site_added(self, domain: str) -> None:
+        """Синхронизировать редактор после добавления домена кнопкой быстрого теста."""
+        text = self.editor.toPlainText()
+        existing = {line.strip().lower() for line in text.splitlines() if line.strip()}
+        if domain.lower() in existing:
+            return
+        lines = text.splitlines()
+        while lines and not lines[-1].strip():
+            lines.pop()
+        lines.append(domain)
+        self.editor.setPlainText("\n".join(lines) + "\n")
 
     # ---------------------------------------------------- список: пресеты ---
     def _add_preset(self, label: str, domains: list) -> None:

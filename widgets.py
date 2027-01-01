@@ -403,6 +403,8 @@ class SegmentedControl(QFrame):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(3, 3, 3, 3)
         layout.setSpacing(2)
+        on_values = {"on", "вкл", "да", "yes", "true", "enabled", "loaded", "включено"}
+        off_values = {"off", "выкл", "нет", "no", "false", "disabled", "none", "выключено"}
         for value, label in options:
             btn = QPushButton(label)
             btn.setObjectName("segBtn")
@@ -410,6 +412,14 @@ class SegmentedControl(QFrame):
             btn.setCursor(Qt.PointingHandCursor)
             btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             btn.setMinimumHeight(30)
+            low_value = str(value).strip().lower()
+            low_label = str(label).strip().lower()
+            if low_value in on_values or low_label in on_values or low_label == "да":
+                btn.setProperty("stateRole", "on")
+            elif low_value in off_values or low_label in off_values or low_label == "нет":
+                btn.setProperty("stateRole", "off")
+            else:
+                btn.setProperty("stateRole", "")
             btn.clicked.connect(lambda _checked=False, v=value: self._on_click(v))
             layout.addWidget(btn)
             self._buttons[value] = btn
@@ -717,6 +727,7 @@ class ToggleSwitch(QWidget):
         self._offset = 1.0 if checked else 0.0
         self._hover = False
         self._accent = QColor(theme.DEFAULT_ACCENT)
+        self._off_color = QColor(theme.DANGER)
         self._anim = QPropertyAnimation(self, b"offset", self)
         self._anim.setDuration(160)
         self._anim.setEasingCurve(QEasingCurve.OutCubic)
@@ -775,11 +786,12 @@ class ToggleSwitch(QWidget):
 
         if self._checked:
             track = QColor(self._accent)
-            track.setAlpha(190)
-            border = QColor(255, 255, 255, 135 if self._hover else 90)
+            track.setAlpha(200)
+            border = QColor(255, 255, 255, 140 if self._hover else 100)
         else:
-            track = QColor(42, 48, 64, 230)
-            border = QColor(255, 255, 255, 120 if self._hover else 65)
+            track = QColor(self._off_color)
+            track.setAlpha(150)
+            border = QColor(255, 220, 220, 135 if self._hover else 85)
 
         painter.setBrush(track)
         painter.setPen(QPen(border, 1.2))
@@ -788,13 +800,13 @@ class ToggleSwitch(QWidget):
         knob_r = radius - 3.0
         x = knob_r + 3.0 + self._offset * (w - 2.0 * (knob_r + 3.0))
         cy = h / 2.0
-        if self._checked:
-            glow = QRadialGradient(QPointF(x, cy), knob_r * 2.1)
-            glow.setColorAt(0.0, QColor(self._accent.red(), self._accent.green(), self._accent.blue(), 110))
-            glow.setColorAt(1.0, QColor(self._accent.red(), self._accent.green(), self._accent.blue(), 0))
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(glow)
-            painter.drawEllipse(QPointF(x, cy), knob_r * 2.0, knob_r * 2.0)
+        glow_color = self._accent if self._checked else self._off_color
+        glow = QRadialGradient(QPointF(x, cy), knob_r * 2.1)
+        glow.setColorAt(0.0, QColor(glow_color.red(), glow_color.green(), glow_color.blue(), 110))
+        glow.setColorAt(1.0, QColor(glow_color.red(), glow_color.green(), glow_color.blue(), 0))
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(glow)
+        painter.drawEllipse(QPointF(x, cy), knob_r * 2.0, knob_r * 2.0)
         painter.setPen(QPen(QColor(0, 0, 0, 70), 1.0))
         painter.setBrush(QColor("#FFFFFF"))
         painter.drawEllipse(QPointF(x, cy), knob_r, knob_r)
