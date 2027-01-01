@@ -1022,10 +1022,10 @@ class NeonProgressBar(QWidget):
 
     def _tick(self) -> None:
         diff = self._target - self._value
-        if abs(diff) < 0.08:
+        if abs(diff) < 0.35 or (self._target >= 100.0 and self._value >= 98.4):
             self._value = self._target
         else:
-            self._value += diff * 0.14
+            self._value += diff * 0.16
         self._phase = (self._phase + 0.022) % 1.0
         self.update()
 

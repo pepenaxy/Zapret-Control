@@ -282,6 +282,9 @@ class SystemSettingsPage(QWidget):
 
     def _on_minimized(self, value: str) -> None:
         minimized = value == "on"
+        # Берём свежие настройки, чтобы не перезаписать визуальные изменения из вкладки «Оформление».
+        fresh = visuals.load_settings()
+        self._settings = dict(fresh)
         self._settings["minimized"] = minimized
         visuals.save_settings(self._settings)
         self.minimized_changed.emit(minimized)
@@ -312,6 +315,8 @@ class SystemSettingsPage(QWidget):
     # ------------------------------------------------------------- watchdog ---
     def _on_watchdog(self, value: str) -> None:
         enabled = value == "on"
+        fresh = visuals.load_settings()
+        self._settings = dict(fresh)
         self._settings["watchdog"] = enabled
         visuals.save_settings(self._settings)
         msg = "Watchdog службы: " + ("включён" if enabled else "выключен")
@@ -323,7 +328,9 @@ class SystemSettingsPage(QWidget):
     def _export_backup(self) -> None:
         if self._busy:
             return
-        default_dir = os.path.dirname(config.current_install_dir()) or os.path.expanduser("~")
+        default_dir = config.current_install_dir()
+        if not os.path.isdir(default_dir):
+            default_dir = os.path.expanduser("~")
         suggested = os.path.join(default_dir, backup_manager.suggested_backup_name())
         path, _ = QFileDialog.getSaveFileName(
             self, "Сохранить резервную копию", suggested, "ZIP-архив (*.zip)"
@@ -351,7 +358,9 @@ class SystemSettingsPage(QWidget):
     def _import_backup(self) -> None:
         if self._busy:
             return
-        start_dir = os.path.dirname(config.current_install_dir()) or os.path.expanduser("~")
+        start_dir = config.current_install_dir()
+        if not os.path.isdir(start_dir):
+            start_dir = os.path.expanduser("~")
         path, _ = QFileDialog.getOpenFileName(
             self, "Выбрать архив для восстановления", start_dir, "ZIP-архив (*.zip)"
         )

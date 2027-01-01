@@ -316,6 +316,10 @@ class ControlCenterDialog(QDialog):
         self._accent = accent or ""
         data = dict(settings or self._settings)
         self._settings = data
+        if hasattr(self, "system_page"):
+            # Держим копию настроек в системной вкладке актуальной, чтобы
+            # переключатели Watchdog/автозапуска не откатывали тему и шрифт.
+            self.system_page._settings = dict(data)
         self.root_panel.set_visual(
             theme_id, self._animated, self._accent,
             snow=bool(data.get("snow", False)),

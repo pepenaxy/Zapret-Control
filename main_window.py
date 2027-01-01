@@ -249,6 +249,7 @@ class MainWindow(QWidget):
             btn.setCheckable(True)
             btn.setProperty("navKey", key)
             btn.setCursor(Qt.PointingHandCursor)
+            btn.setFocusPolicy(Qt.NoFocus)
             btn.setIcon(icons.nav_pixmap(key, 20, False, False))
             btn.setIconSize(QSize(20, 20))
             btn.installEventFilter(self)
@@ -295,6 +296,7 @@ class MainWindow(QWidget):
         self.telegram_page = TelegramPage()
         self.telegram_page.manager.status_changed.connect(self._on_telegram_status_changed)
         self.telegram_page.manager.link_updated.connect(self._on_telegram_link_updated)
+        self.telegram_page.manager.download_finished.connect(self._on_telegram_download_finished)
 
         self.stack.addWidget(self.home_page)
         self.stack.addWidget(self.presets_page)
@@ -874,6 +876,12 @@ class MainWindow(QWidget):
                 downloading = False
             if not downloading:
                 self._telegram_connect_pending = False
+
+    def _on_telegram_download_finished(self, success: bool, message: str) -> None:
+        if not success and self._telegram_connect_pending:
+            self._telegram_connect_pending = False
+            self._show_message("Telegram: не удалось загрузить tglock", error=True)
+        self._update_telegram_indicator()
 
     def _on_telegram_link_updated(self, local_link: str, lan_link: str) -> None:
         if self._telegram_connect_pending and local_link:
