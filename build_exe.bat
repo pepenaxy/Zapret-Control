@@ -39,7 +39,7 @@ if errorlevel 1 (
 echo.
 echo Готово: %~dp0dist\ZapretControl.exe
 
-set "TARGET_EXE=C:\ZapretControl\ZapretControl.exe"
+set "TARGET_EXE=D:\ZapretControl\ZapretControl.exe"
 set "BUSY="
 sc query zapret >nul 2>&1
 if not errorlevel 1 (
@@ -50,9 +50,9 @@ tasklist /FI "IMAGENAME eq ZapretControl.exe" /NH 2>nul | find /I "ZapretControl
 if not errorlevel 1 set "BUSY=1"
 
 if defined BUSY (
-    echo [ИНФО] Служба zapret или ZapretControl.exe запущены - копирование в C:\ZapretControl пропущено.
+    echo [ИНФО] Служба zapret или ZapretControl.exe запущены - копирование в D:\ZapretControl пропущено.
 ) else (
-    if not exist "C:\ZapretControl" mkdir "C:\ZapretControl"
+    if not exist "D:\ZapretControl" mkdir "D:\ZapretControl"
     copy /Y "dist\ZapretControl.exe" "%TARGET_EXE%" >nul
     if errorlevel 1 (
         echo [ПРЕДУПРЕЖДЕНИЕ] Не удалось скопировать ZapretControl.exe в %TARGET_EXE%.
