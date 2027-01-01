@@ -26,7 +26,7 @@ from PySide6.QtCore import (
     QUrl,
     Signal,
 )
-from PySide6.QtGui import QDesktopServices, QIcon
+from PySide6.QtGui import QDesktopServices, QFontMetrics, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -150,6 +150,7 @@ class MainWindow(QWidget):
         self._apply_state(False, initial=True)
         self._setup_tray()
         self._apply_app_theme()
+        self._sync_hud_metrics()
 
         self._poll_timer = QTimer(self)
         self._poll_timer.setInterval(2000)
@@ -346,8 +347,8 @@ class MainWindow(QWidget):
         hud.setObjectName("hudBar")
         hud.setFixedHeight(58)
         hud_layout = QHBoxLayout(hud)
-        hud_layout.setContentsMargins(10, 8, 8, 8)
-        hud_layout.setSpacing(6)
+        hud_layout.setContentsMargins(8, 8, 6, 8)
+        hud_layout.setSpacing(5)
 
         self.strategy_badge = QLabel("Стратегия —")
         self.strategy_badge.setObjectName("hudBadge")
@@ -476,6 +477,8 @@ class MainWindow(QWidget):
     def _set_hud_status(self, running: bool, text: str = None) -> None:
         state = "on" if running else "off"
         label_text = text if text is not None else ("● Работает" if running else "● Остановлена")
+        if hasattr(self, "hud_status") and self.hud_status.width() > 30:
+            label_text = self._elide_hud_text(label_text)
         self.hud_status.setText(label_text)
         self.hud_status.setProperty("state", state)
         self.hud_status.setToolTip("Служба zapret: " + ("работает" if running else "остановлена"))
@@ -716,13 +719,32 @@ class MainWindow(QWidget):
                 f"Активная стратегия: {label} ({original})" if shown else "Стратегия не выбрана"
             )
 
+    def _sync_hud_metrics(self) -> None:
+        """Зафиксировать ширину бейджа статуса, чтобы длинные сообщения не сдвигали HUD."""
+        if not hasattr(self, "hud_status"):
+            return
+        self.hud_status.ensurePolished()
+        fm = QFontMetrics(self.hud_status.font())
+        candidates = ("● Остановлена", "● Работает", "● Выполняется…")
+        text_w = max(fm.horizontalAdvance(t) for t in candidates)
+        width = max(108, text_w + 26)
+        # Не даём бейджу разрастаться сверх разумного даже при крупном шрифте.
+        width = min(width, 150)
+        self.hud_status.setFixedWidth(width)
+        self.hud_status.updateGeometry()
+
+    def _elide_hud_text(self, text: str) -> str:
+        self.hud_status.ensurePolished()
+        fm = QFontMetrics(self.hud_status.font())
+        avail = max(24, self.hud_status.width() - 24)
+        return fm.elidedText(text, Qt.ElideRight, avail)
+
     def _show_message(self, text: str, error: bool = False) -> None:
         """Короткое всплывающее уведомление в HUD (под персонажем текста нет)."""
         self._message_token += 1
         token = self._message_token
         full = " ".join(str(text or "").split())
-        short = full if len(full) <= 20 else full[:19].rstrip() + "…"
-        self.hud_status.setText("● " + short)
+        self.hud_status.setText(self._elide_hud_text("● " + full))
         state = "off" if error else ("on" if self._running else "off")
         self.hud_status.setProperty("state", state)
         self.hud_status.setToolTip(full)
@@ -1492,6 +1514,7 @@ class MainWindow(QWidget):
         if hasattr(self, "autotest_progress"):
             self.autotest_progress.set_colors(colors["accent"], colors["accent2"])
         self._apply_app_theme()
+        self._sync_hud_metrics()
         if hasattr(self, "presets_page"):
             self.presets_page.update_accent(colors["accent"])
         if self._control_center is not None:

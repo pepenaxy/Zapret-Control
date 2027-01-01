@@ -826,7 +826,7 @@ class AutostartSwitch(QWidget):
 
     def __init__(self, checked: bool = False, parent=None):
         super().__init__(parent)
-        self.setFixedSize(182, 28)
+        self.setFixedSize(170, 28)
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.setFocusPolicy(Qt.NoFocus)
         self.setCursor(Qt.PointingHandCursor)
