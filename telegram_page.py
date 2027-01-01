@@ -246,6 +246,18 @@ class TelegramPage(QWidget):
             return self.manager.lan_link
         return self.manager.local_link
 
+    def current_link(self) -> str:
+        """Публичный доступ к актуальной ссылке tg://proxy для HUD-подключения."""
+        return self._active_link()
+
+    def start_proxy(self) -> None:
+        """Сохранить настройки и запустить локальный прокси tglock-cli."""
+        self._save_current_settings()
+        self.manager.start(
+            port=self.port_spin.value(),
+            lan_enabled=self.lan_chk.isChecked(),
+        )
+
     def _update_link_view(self):
         self.link_input.setText(self._active_link())
 

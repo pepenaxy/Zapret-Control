@@ -43,7 +43,7 @@ from visuals import THEME_ORDER, THEMES
 
 
 class TitleBar(QWidget):
-    """Перетаскиваемый заголовок окна с кнопками свернуть/закрыть, диагностики и настроек."""
+    """Перетаскиваемый заголовок окна с кнопками свернуть/закрыть (без лишних иконок)."""
 
     minimize_clicked = Signal()
     close_clicked = Signal()
@@ -77,6 +77,7 @@ class TitleBar(QWidget):
         self.update_btn.setCursor(Qt.PointingHandCursor)
         self.update_btn.setToolTip("Доступно обновление — нажмите, чтобы установить")
         self.update_btn.setVisible(False)
+        self.update_btn.setFocusPolicy(Qt.NoFocus)
         self.update_btn.clicked.connect(self.update_clicked.emit)
         layout.addWidget(self.update_btn)
 
@@ -89,20 +90,13 @@ class TitleBar(QWidget):
             self.diag_btn.setFixedSize(30, 30)
             self.diag_btn.setCursor(Qt.PointingHandCursor)
             self.diag_btn.setToolTip("Диагностика и Логи")
+            self.diag_btn.setFocusPolicy(Qt.NoFocus)
             self.diag_btn.clicked.connect(self.diag_clicked.emit)
             layout.addWidget(self.diag_btn)
 
+        # Старая иконка настроек/шестерёнки в TitleBar удалена: в окне остаётся
+        # только одна шестерёнка ⚙ в правой части HUD-плашки.
         self.gear_btn = None
-        if with_gear:
-            self.gear_btn = QPushButton()
-            self.gear_btn.setObjectName("gearBtn")
-            self.gear_btn.setIcon(icons.icon("gear", "#C9CEDB", 18))
-            self.gear_btn.setIconSize(QSize(18, 18))
-            self.gear_btn.setFixedSize(30, 30)
-            self.gear_btn.setCursor(Qt.PointingHandCursor)
-            self.gear_btn.setToolTip("Доп. настройки")
-            self.gear_btn.clicked.connect(self.gear_clicked.emit)
-            layout.addWidget(self.gear_btn)
 
         self.min_btn = QPushButton()
         self.min_btn.setObjectName("titleBtn")
@@ -111,6 +105,7 @@ class TitleBar(QWidget):
         self.min_btn.setFixedSize(30, 30)
         self.min_btn.setCursor(Qt.PointingHandCursor)
         self.min_btn.setToolTip("Свернуть")
+        self.min_btn.setFocusPolicy(Qt.NoFocus)
         self.min_btn.clicked.connect(self.minimize_clicked.emit)
         layout.addWidget(self.min_btn)
 
@@ -121,6 +116,7 @@ class TitleBar(QWidget):
         self.close_btn.setFixedSize(30, 30)
         self.close_btn.setCursor(Qt.PointingHandCursor)
         self.close_btn.setToolTip("Закрыть")
+        self.close_btn.setFocusPolicy(Qt.NoFocus)
         self.close_btn.clicked.connect(self.close_clicked.emit)
         layout.addWidget(self.close_btn)
 
@@ -409,6 +405,7 @@ class SegmentedControl(QFrame):
             btn = QPushButton(label)
             btn.setObjectName("segBtn")
             btn.setCheckable(True)
+            btn.setFocusPolicy(Qt.NoFocus)
             btn.setCursor(Qt.PointingHandCursor)
             btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             btn.setMinimumHeight(30)
@@ -829,6 +826,7 @@ class AutostartSwitch(QWidget):
         super().__init__(parent)
         self.setFixedSize(182, 28)
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.setFocusPolicy(Qt.NoFocus)
         self.setCursor(Qt.PointingHandCursor)
         self.setAttribute(Qt.WA_Hover, True)
         self.setAttribute(Qt.WA_TranslucentBackground, True)

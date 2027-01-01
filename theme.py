@@ -50,6 +50,13 @@ def build_qss(accent: str = DEFAULT_ACCENT, accent2: str = DEFAULT_ACCENT2,
 * {{
     font-family: "{family}";
     color: {tcol};
+    outline: none;
+}}
+QPushButton, QAbstractButton, QComboBox, QLineEdit, QSpinBox, QCheckBox {{
+    outline: none;
+}}
+QPushButton:focus, QAbstractButton:focus, QComboBox:focus, QCheckBox:focus {{
+    outline: none;
 }}
 QFrame#root {{
     background: transparent;
@@ -848,5 +855,43 @@ QLabel#quickSiteResult {{
     font-weight: 600;
     color: {MUTED};
     background: transparent;
+}}
+
+QPushButton#hudTgBtn {{
+    background: {rgba(accent, 38)};
+    border: 1px solid {rgba(accent, 120)};
+    border-radius: 14px;
+    padding: 0px;
+    font-size: {fs(9)}px;
+    font-weight: 800;
+    color: #EAF7FF;
+}}
+QPushButton#hudTgBtn:hover {{
+    background: {rgba(accent, 78)};
+    border-color: {rgba(accent, 220)};
+}}
+QPushButton#hudTgBtn[state="on"] {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #34D399, stop:1 #059669);
+    border: 1px solid #6EE7B7;
+    color: #04231A;
+}}
+QPushButton#hudTgBtn[state="on"]:hover {{
+    background: #34D399;
+    border-color: #A7F3D0;
+    color: #04231A;
+}}
+QProgressBar#autotestBar {{
+    background: rgba(8, 11, 18, 225);
+    border: 1px solid {rgba(accent, 150)};
+    border-radius: 9px;
+    color: #FFFFFF;
+    font-size: {fs(10)}px;
+    font-weight: 800;
+    text-align: center;
+}}
+QProgressBar#autotestBar::chunk {{
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 {accent}, stop:0.55 {accent2}, stop:1 #34D399);
+    border-radius: 8px;
 }}
 """

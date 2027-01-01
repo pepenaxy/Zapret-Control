@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Главное окно Zapret Control: единое окно 880x640 с левой боковой панелью.
 
-Основные вкладки (QStackedWidget): Главная, Оформление, Telegram.
+Основные вкладки (QStackedWidget): Главная, Пресеты, Оформление, Telegram.
 Технические разделы (Списки и Стратегии, Диагностика и Сеть, Система и
 Установка) находятся в модальном окне «Центр управления» под шестерёнкой (⚙).
 Сворачиваемое левое меню, HUD-главная с Цензор-тян, живой пинг, Watchdog
@@ -10,6 +10,7 @@
 """
 
 import os
+import re
 import time
 
 from PySide6.QtCore import (
@@ -21,9 +22,10 @@ from PySide6.QtCore import (
     QThread,
     QTimer,
     Qt,
+    QUrl,
     Signal,
 )
-from PySide6.QtGui import QIcon
+from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -33,6 +35,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMenu,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QStackedWidget,
     QSystemTrayIcon,
@@ -82,6 +85,7 @@ class Worker(QThread):
 class MainWindow(QWidget):
     NAV_ITEMS = [
         ("Главная", "home"),
+        ("Пресеты", "presets"),
         ("Оформление", "visual"),
         ("Telegram", "telegram"),
     ]
@@ -123,6 +127,9 @@ class MainWindow(QWidget):
         self._watchdog_restart_at = 0.0
         self._ping_busy = False
         self._ping_worker = None
+        self._telegram_connect_pending = False
+        self._autotest_percent = 0
+        self._autotest_anim = None
 
         try:
             updater.cleanup_stale_update()
@@ -259,13 +266,10 @@ class MainWindow(QWidget):
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(0)
 
-        self.title_bar = TitleBar(self.NAV_ITEMS[0][0], "", with_gear=True, with_diag=False)
+        self.title_bar = TitleBar(self.NAV_ITEMS[0][0], "", with_gear=False, with_diag=False)
         self.title_bar.minimize_clicked.connect(self.showMinimized)
         self.title_bar.close_clicked.connect(self._quit)
         self.title_bar.update_clicked.connect(self._install_update)
-        self.title_bar.gear_clicked.connect(lambda: self._open_control_center(0))
-        if self.title_bar.gear_btn is not None:
-            self.title_bar.gear_btn.setToolTip("Центр управления (⚙)")
         right.addWidget(self.title_bar)
 
         self.stack = QStackedWidget()
@@ -274,18 +278,25 @@ class MainWindow(QWidget):
         right.addWidget(self.stack, 1)
         root_layout.addLayout(right, 1)
 
-        # Страницы: только 3 основные вкладки; остальное — в «Центре управления»
+        # Страницы: 4 основные вкладки; технические разделы — в «Центре управления»
+        from presets_page import PresetsPage
         from telegram_page import TelegramPage
         from visual_page import VisualPage
 
         self.home_page = self._build_home_page()
+        self.presets_page = PresetsPage()
+        self.presets_page.settings_applied.connect(self._poll_status)
         self.visual_page = VisualPage(self._visual)
         self.visual_page.visual_changed.connect(self._on_visual_changed)
         self.telegram_page = TelegramPage()
+        self.telegram_page.manager.status_changed.connect(self._on_telegram_status_changed)
+        self.telegram_page.manager.link_updated.connect(self._on_telegram_link_updated)
 
         self.stack.addWidget(self.home_page)
+        self.stack.addWidget(self.presets_page)
         self.stack.addWidget(self.visual_page)
         self.stack.addWidget(self.telegram_page)
+        self._update_telegram_indicator()
 
         self._nav_buttons[0].setChecked(True)
         self.stack.setCurrentIndex(0)
@@ -309,8 +320,8 @@ class MainWindow(QWidget):
         hud.setObjectName("hudBar")
         hud.setFixedHeight(58)
         hud_layout = QHBoxLayout(hud)
-        hud_layout.setContentsMargins(12, 8, 10, 8)
-        hud_layout.setSpacing(8)
+        hud_layout.setContentsMargins(10, 8, 8, 8)
+        hud_layout.setSpacing(6)
 
         self.strategy_badge = QLabel("Стратегия —")
         self.strategy_badge.setObjectName("hudBadge")
@@ -348,10 +359,21 @@ class MainWindow(QWidget):
         self.telegram_hud_label.setToolTip("Локальный прокси Telegram: остановлен")
         hud_layout.addWidget(self.telegram_hud_label)
 
+        self.hud_tg_btn = QPushButton("ВКЛ")
+        self.hud_tg_btn.setObjectName("hudTgBtn")
+        self.hud_tg_btn.setProperty("state", "off")
+        self.hud_tg_btn.setFixedSize(50, 28)
+        self.hud_tg_btn.setCursor(Qt.PointingHandCursor)
+        self.hud_tg_btn.setFocusPolicy(Qt.NoFocus)
+        self.hud_tg_btn.setToolTip("Быстрое подключение Telegram через локальный прокси tglock")
+        self.hud_tg_btn.clicked.connect(self._on_hud_telegram_clicked)
+        hud_layout.addWidget(self.hud_tg_btn)
+
         self.hud_gear_btn = QPushButton("⚙")
         self.hud_gear_btn.setObjectName("hudGear")
         self.hud_gear_btn.setFixedSize(34, 34)
         self.hud_gear_btn.setCursor(Qt.PointingHandCursor)
+        self.hud_gear_btn.setFocusPolicy(Qt.NoFocus)
         self.hud_gear_btn.setToolTip("Центр управления: Списки и Стратегии, Диагностика, Система")
         self.hud_gear_btn.clicked.connect(lambda: self._open_control_center(0))
         hud_layout.addWidget(self.hud_gear_btn)
@@ -368,25 +390,21 @@ class MainWindow(QWidget):
         self.power_btn.set_style(self._visual.get("power_style", visuals.DEFAULT_POWER_STYLE))
         self.power_btn.clicked.connect(self._on_toggle)
         center.addWidget(self.power_btn, 0, Qt.AlignHCenter)
-
-        self.status_label = QLabel("Проверка службы…")
-        self.status_label.setObjectName("statusText")
-        self.status_label.setAlignment(Qt.AlignCenter)
-        center.addWidget(self.status_label)
-
-        self.sub_label = QLabel("")
-        self.sub_label.setObjectName("subText")
-        self.sub_label.setAlignment(Qt.AlignCenter)
-        center.addWidget(self.sub_label)
-
-        self.message_label = QLabel("")
-        self.message_label.setObjectName("message")
-        self.message_label.setAlignment(Qt.AlignCenter)
-        self.message_label.setWordWrap(True)
-        self.message_label.setFixedHeight(20)
-        center.addWidget(self.message_label)
         center.addStretch(1)
         content.addLayout(center, 1)
+
+        # --- Неоновая полоса прогресса Автонастройки (появляется при запуске) ---
+        self.autotest_progress = QProgressBar()
+        self.autotest_progress.setObjectName("autotestBar")
+        self.autotest_progress.setRange(0, 100)
+        self.autotest_progress.setValue(0)
+        self.autotest_progress.setFormat("%p%")
+        self.autotest_progress.setTextVisible(True)
+        self.autotest_progress.setAlignment(Qt.AlignCenter)
+        self.autotest_progress.setMinimumHeight(0)
+        self.autotest_progress.setMaximumHeight(0)
+        self.autotest_progress.setVisible(False)
+        content.addWidget(self.autotest_progress)
 
         # --- Нижняя панель: Автонастройка + живой пинг --------------------------
         bar = QFrame()
@@ -399,6 +417,7 @@ class MainWindow(QWidget):
         self.test_btn = QPushButton("Автонастройка")
         self.test_btn.setObjectName("compactBtn")
         self.test_btn.setCursor(Qt.PointingHandCursor)
+        self.test_btn.setFocusPolicy(Qt.NoFocus)
         self.test_btn.setToolTip("Автоматически подобрать и применить лучшую стратегию")
         self.test_btn.clicked.connect(self._on_autotest)
         bar_layout.addWidget(self.test_btn)
@@ -508,7 +527,9 @@ class MainWindow(QWidget):
         for i, btn in enumerate(self._nav_buttons):
             btn.setChecked(i == index)
         self.title_bar.title_label.setText(self.NAV_ITEMS[index][0])
-        if index == 2:
+        if index == 1:
+            self.presets_page.refresh()
+        elif index == 3:
             self.telegram_page.refresh_local_ip()
             self._update_telegram_indicator()
 
@@ -660,7 +681,6 @@ class MainWindow(QWidget):
             return
         self._running = running
         self.power_btn.set_running(running)
-        self.status_label.setText("Служба запущена" if running else "Служба остановлена")
         self._set_hud_status(running)
         self._update_sub_label()
 
@@ -668,7 +688,6 @@ class MainWindow(QWidget):
         shown = self._active_profile if (self._running and self._active_profile) else self._selected_profile
         label = bat_parser.strategy_label(shown, self._profiles) if shown else "—"
         original = bat_parser.strategy_original(shown, self._profiles) if shown else ""
-        self.sub_label.setText(f"Стратегия: {label}" + (f"  ·  {original}" if original else ""))
         if hasattr(self, "strategy_badge"):
             self.strategy_badge.setText(label)
             self.strategy_badge.setToolTip(
@@ -676,16 +695,24 @@ class MainWindow(QWidget):
             )
 
     def _show_message(self, text: str, error: bool = False) -> None:
+        """Короткое всплывающее уведомление в HUD (под персонажем текста нет)."""
         self._message_token += 1
         token = self._message_token
-        self.message_label.setStyleSheet(f"color: {theme.DANGER if error else theme.MUTED};")
-        self.message_label.setText(text)
+        full = " ".join(str(text or "").split())
+        short = full if len(full) <= 20 else full[:19].rstrip() + "…"
+        self.hud_status.setText("● " + short)
+        state = "off" if error else ("on" if self._running else "off")
+        self.hud_status.setProperty("state", state)
+        self.hud_status.setToolTip(full)
+        self.hud_status.style().unpolish(self.hud_status)
+        self.hud_status.style().polish(self.hud_status)
+        self.hud_status.update()
         if not error:
-            QTimer.singleShot(8000, lambda: self._clear_message(token))
+            QTimer.singleShot(7000, lambda: self._clear_message(token))
 
     def _clear_message(self, token: int) -> None:
         if token == self._message_token and not self._busy:
-            self.message_label.setText("")
+            self._set_hud_status(self._running)
 
     def _notify(self, text: str, error: bool = False) -> None:
         """Показать сообщение на домашней странице и в трее (если окно скрыто)."""
@@ -700,7 +727,8 @@ class MainWindow(QWidget):
         self.power_btn.set_clickable(not busy)
         self.test_btn.setEnabled(not busy)
         if busy:
-            self.status_label.setText(status_text or "Выполняется…")
+            self._set_hud_status(self._running, "● Выполняется…")
+            self.hud_status.setToolTip(status_text or "Выполняется…")
             if message:
                 self._show_message(message)
         else:
@@ -803,12 +831,92 @@ class MainWindow(QWidget):
             running = False
         color = "#34D399" if running else theme.DANGER
         self.telegram_dot.setStyleSheet(f"color: {color};")
-        self.telegram_dot.setToolTip(
-            "Локальный прокси Telegram: " + ("запущен" if running else "остановлен")
-        )
-        self.telegram_hud_label.setToolTip(
-            "Локальный прокси Telegram: " + ("запущен" if running else "остановлен")
-        )
+        tip = "Локальный прокси Telegram: " + ("запущен" if running else "остановлен")
+        self.telegram_dot.setToolTip(tip)
+        self.telegram_hud_label.setToolTip(tip)
+        if hasattr(self, "hud_tg_btn"):
+            self.hud_tg_btn.setText("ВЫКЛ" if running else "ВКЛ")
+            self.hud_tg_btn.setProperty("state", "on" if running else "off")
+            self.hud_tg_btn.setToolTip(
+                "Остановить локальный прокси Telegram" if running
+                else "Включить прокси Telegram и открыть Telegram в 1 клик"
+            )
+            self.hud_tg_btn.style().unpolish(self.hud_tg_btn)
+            self.hud_tg_btn.style().polish(self.hud_tg_btn)
+            self.hud_tg_btn.update()
+
+    def _on_telegram_status_changed(self, running: bool) -> None:
+        self._update_telegram_indicator()
+        if not running and self._telegram_connect_pending:
+            try:
+                downloading = self.telegram_page.manager.is_downloading()
+            except Exception:  # noqa: BLE001
+                downloading = False
+            if not downloading:
+                self._telegram_connect_pending = False
+
+    def _on_telegram_link_updated(self, local_link: str, lan_link: str) -> None:
+        if self._telegram_connect_pending and local_link:
+            self._telegram_connect_pending = False
+            try:
+                link = self.telegram_page.current_link() or local_link
+            except Exception:  # noqa: BLE001
+                link = local_link
+            QTimer.singleShot(0, lambda l=link: self._open_telegram_proxy_link(l))
+
+    def _on_hud_telegram_clicked(self) -> None:
+        manager = self.telegram_page.manager
+        if manager.is_running():
+            self._telegram_connect_pending = False
+            try:
+                self.telegram_page._save_current_settings()
+            except Exception:  # noqa: BLE001
+                pass
+            manager.stop()
+            log_event("Telegram-прокси остановлен из HUD", "info")
+            self._update_telegram_indicator()
+            return
+
+        # Если ссылка уже готова — открываем Telegram сразу.
+        try:
+            self.telegram_page._save_current_settings()
+            link = self.telegram_page.current_link() if manager.local_link else ""
+        except Exception:  # noqa: BLE001
+            link = ""
+        if link:
+            self._open_telegram_proxy_link(link)
+            return
+
+        self._telegram_connect_pending = True
+        try:
+            self.telegram_page.start_proxy()
+        except Exception as exc:  # noqa: BLE001
+            self._telegram_connect_pending = False
+            self._show_message(f"Telegram: {exc}", error=True)
+            return
+        log_event("Быстрое подключение Telegram: запуск прокси…", "info")
+        self._update_telegram_indicator()
+        QTimer.singleShot(600, self._try_open_telegram_link)
+
+    def _try_open_telegram_link(self) -> None:
+        if not self._telegram_connect_pending:
+            return
+        manager = self.telegram_page.manager
+        if manager.is_running() and manager.local_link:
+            self._telegram_connect_pending = False
+            link = self.telegram_page.current_link() or manager.local_link
+            self._open_telegram_proxy_link(link)
+
+    def _open_telegram_proxy_link(self, link: str) -> None:
+        if not link or not link.startswith("tg://"):
+            self._show_message("Ссылка Telegram ещё не готова", error=True)
+            return
+        if QDesktopServices.openUrl(QUrl(link)):
+            log_event("Открыт Telegram с локальным прокси (tg://proxy)", "ok")
+            self._show_message("Telegram подключён")
+        else:
+            log_event("Не удалось открыть Telegram по ссылке tg://proxy", "warn")
+            self._show_message("Не удалось открыть Telegram", error=True)
 
     # ------------------------------------------------------------ живой пинг ---
     def _refresh_ping(self) -> None:
@@ -833,6 +941,9 @@ class MainWindow(QWidget):
     def _on_ping_done(self) -> None:
         self._ping_busy = False
         self._ping_worker = None
+        self._telegram_connect_pending = False
+        self._autotest_percent = 0
+        self._autotest_anim = None
 
     def _on_ping_failed(self) -> None:
         for dot, value in getattr(self, "ping_labels", {}).values():
@@ -953,11 +1064,41 @@ class MainWindow(QWidget):
         log_event("Автозапуск с Windows: старт Автонастройки", "info")
         self._on_autotest()
 
+    def _animate_autotest_bar(self, visible: bool) -> None:
+        bar = self.autotest_progress
+        if self._autotest_anim is not None:
+            try:
+                self._autotest_anim.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        anim = QPropertyAnimation(bar, b"maximumHeight", self)
+        anim.setDuration(240 if visible else 520)
+        anim.setEasingCurve(QEasingCurve.OutCubic)
+        if visible:
+            bar.setVisible(True)
+            anim.setStartValue(bar.maximumHeight() if bar.maximumHeight() > 0 else 0)
+            anim.setEndValue(18)
+        else:
+            anim.setStartValue(bar.maximumHeight() if bar.maximumHeight() > 0 else 18)
+            anim.setEndValue(0)
+            anim.finished.connect(lambda: bar.setVisible(False))
+        self._autotest_anim = anim
+        anim.start()
+
+    def _set_autotest_percent(self, value: int) -> None:
+        value = max(0, min(100, int(value)))
+        if value >= self._autotest_percent or value == 0:
+            self._autotest_percent = value
+            self.autotest_progress.setValue(value)
+
     def _on_autotest(self) -> None:
         if self._busy:
             return
         log_event("Автонастройка запущена", "info")
-        self._set_busy(True, "Автонастройка…", "Подготовка автонастройки профилей…")
+        self._autotest_percent = 0
+        self.autotest_progress.setValue(0)
+        self._animate_autotest_bar(True)
+        self._set_busy(True, "Автонастройка…", "")
         worker = Worker(lambda progress: autotest.run_autotest(progress), self)
         worker.progress.connect(self._on_autotest_progress)
         worker.succeeded.connect(self._on_autotest_success)
@@ -968,22 +1109,47 @@ class MainWindow(QWidget):
     def _on_autotest_progress(self, message: str) -> None:
         if not message:
             return
-        self._show_message(message)
-        short = message if len(message) <= 64 else message[:61].rstrip() + "…"
-        if message.startswith("Тестирование:") or any(
-            key in message
-            for key in ("Остановка службы", "Запуск", "Встроенный", "Лучший профиль", "Профиль ")
-        ):
-            self.status_label.setText(f"Автонастройка: {short}")
+        msg = str(message)
+        pct = None
+        match = re.search(r"\((\d+)\s*/\s*(\d+)\)", msg)
+        if match:
+            num, total = int(match.group(1)), int(match.group(2))
+            if total > 0:
+                pct = 12 + int(70 * min(num, total) / total)
+        if pct is None:
+            low = msg.lower()
+            if "подготовка" in low:
+                pct = 3
+            elif "остановка службы" in low:
+                pct = 6
+            elif "служба остановлена" in low:
+                pct = 9
+            elif "запуск utils" in low:
+                pct = 12
+            elif "встроенный фоллбэк" in low:
+                pct = 14
+            elif "отчёт получен" in low:
+                pct = 86
+            elif "встроенный тестер завершён" in low:
+                pct = 90
+            elif "лучший профиль" in low:
+                pct = 94
+            elif "применён" in low:
+                pct = 98
+        if pct is not None:
+            self._set_autotest_percent(pct)
 
     def _on_autotest_failed(self, message: str) -> None:
         self._set_busy(False)
         self._notify(f"Автонастройка не удалась: {message}", error=True)
         log_event(f"Автонастройка не удалась: {message}", "error")
+        QTimer.singleShot(700, lambda: self._animate_autotest_bar(False))
         self._poll_status()
 
     def _on_autotest_success(self, result) -> None:
         self._set_busy(False)
+        self._set_autotest_percent(100)
+        QTimer.singleShot(900, lambda: self._animate_autotest_bar(False))
         profile = result.get("profile") or ""
         self._reload_profiles()
         if profile and profile in self._profiles:
@@ -1287,6 +1453,8 @@ class MainWindow(QWidget):
         self.power_btn.set_style(data.get("power_style", visuals.DEFAULT_POWER_STYLE))
         self.autostart_switch.set_accent(colors["accent"])
         self._apply_app_theme()
+        if hasattr(self, "presets_page"):
+            self.presets_page.update_accent(colors["accent"])
         if self._control_center is not None:
             self._control_center.set_theme(self._theme_id, self._animated, self._accent, self._visual)
 

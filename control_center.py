@@ -33,7 +33,6 @@ import visuals
 from diagnostics_page import DiagnosticsPage
 from lists_page import ListsPage
 from logger import log_event
-from presets_page import PresetsPage
 from system_settings_dialog import SystemSettingsPage
 from visuals import NeonPanel
 from widgets import TitleBar
@@ -152,9 +151,6 @@ class ControlCenterDialog(QDialog):
         lists_layout.addWidget(self._build_strategy_card())
         lists_layout.addWidget(self.lists_page)
 
-        self.presets_page = PresetsPage(embedded=True)
-        self.presets_page.settings_applied.connect(self.settings_applied.emit)
-        lists_layout.addWidget(self.presets_page)
         lists_layout.addStretch(1)
         tab_lists_scroll.setWidget(lists_container)
         self.lists_scroll = tab_lists_scroll
@@ -326,11 +322,6 @@ class ControlCenterDialog(QDialog):
             background=data.get("background", visuals.DEFAULT_BACKGROUND),
         )
         self.diagnostics_page.set_theme(theme_id, self._animated, self._accent)
-        try:
-            colors = visuals.theme_colors(theme_id, self._accent)
-            self.presets_page.update_accent(colors["accent"])
-        except Exception:  # noqa: BLE001
-            pass
 
     def show_tab(self, index: int) -> None:
         if index < 0 or index >= self.stack.count():
@@ -347,5 +338,4 @@ class ControlCenterDialog(QDialog):
 
     def refresh_pages(self) -> None:
         self.lists_page.refresh()
-        self.presets_page.refresh()
         self.diagnostics_page.refresh_if_needed()

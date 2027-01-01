@@ -21,7 +21,7 @@ APP_REPO_API_URL = f"https://{_my_gh_host}/repos/{_my_gh_repo}/releases/latest"
 
 APP_NAME = "Zapret Control"
 APP_USER_MODEL_ID = "hussein.zapret.control.v1"
-SHELL_VERSION = "2.2.0"  # версия оболочки (сравнивается с тегом релиза APP_REPO_API_URL)
+SHELL_VERSION = "2.2.1"  # версия оболочки (сравнивается с тегом релиза APP_REPO_API_URL)
 
 FROZEN = bool(getattr(sys, "frozen", False))
 
