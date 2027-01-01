@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """Оформление: палитра и генератор стилей под тему, акцент, цвет текста и шрифт."""
 
+from PySide6.QtGui import QColor
+
 BG = "#0B0D12"
 CARD = "#11131B"
 CARD_ALPHA = 220
@@ -659,18 +661,93 @@ QDialog#updateDialog {{
     background: transparent;
 }}
 QFrame#updateCard {{
-    background-color: rgba(17, 19, 27, 248);
-    border: 1px solid {rgba(accent, 150)};
-    border-radius: 16px;
+    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+        stop:0 rgba(26, 30, 48, 246), stop:0.52 rgba(16, 19, 32, 242), stop:1 rgba(10, 13, 23, 244));
+    border: 1px solid {rgba(accent, 190)};
+    border-radius: 20px;
+}}
+QFrame#updateIconBadge {{
+    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+        stop:0 {rgba(accent, 72)}, stop:1 {rgba(accent2, 38)});
+    border: 1px solid {rgba(accent, 185)};
+    border-radius: 18px;
+}}
+QLabel#updateTitle {{
+    font-size: {fs(18)}px;
+    font-weight: 800;
+    color: #FFFFFF;
+    background: transparent;
+}}
+QLabel#updateVersion {{
+    font-size: {fs(12)}px;
+    font-weight: 800;
+    color: #FFFFFF;
+    background: {rgba(accent, 46)};
+    border: 1px solid {rgba(accent, 190)};
+    border-radius: 12px;
+    padding: 4px 12px;
+}}
+QLabel#updateSectionLabel {{
+    font-size: {fs(10)}px;
+    font-weight: 800;
+    color: {accent};
+    letter-spacing: 1.2px;
+    background: transparent;
 }}
 QTextBrowser#releaseNotes {{
-    background: rgba(8, 10, 14, 225);
-    border: 1px solid {rgba(accent, 60)};
-    border-radius: 10px;
+    background: rgba(8, 11, 18, 205);
+    border: 1px solid {rgba(accent, 78)};
+    border-radius: 14px;
+    color: {tcol};
+    font-size: {fs(12)}px;
+    padding: 10px 12px;
+    selection-background-color: {rgba(accent, 90)};
+}}
+QPushButton#updateInstall {{
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 {accent}, stop:1 {accent2});
+    border: 1px solid rgba(255, 255, 255, 90);
+    border-radius: 12px;
+    padding: 0px 22px;
+    color: #FFFFFF;
+    font-size: {fs(13)}px;
+    font-weight: 800;
+}}
+QPushButton#updateInstall:hover {{
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 {QColor(accent).lighter(112).name()}, stop:1 {QColor(accent2).lighter(112).name()});
+    border-color: rgba(255, 255, 255, 160);
+}}
+QPushButton#updateInstall:pressed {{
+    background: {accent};
+}}
+QPushButton#updateInstall:disabled {{
+    background: rgba(55, 62, 82, 160);
+    border-color: rgba(255, 255, 255, 35);
+    color: #8A90A0;
+}}
+QPushButton#updateLater {{
+    background: rgba(255, 255, 255, 12);
+    border: 1px solid rgba(255, 255, 255, 34);
+    border-radius: 12px;
+    padding: 0px 22px;
     color: {tcol};
     font-size: {fs(13)}px;
-    padding: 8px;
-    selection-background-color: {rgba(accent, 90)};
+    font-weight: 700;
+}}
+QPushButton#updateLater:hover {{
+    background: {rgba(accent, 42)};
+    border-color: {rgba(accent, 180)};
+}}
+QPushButton#updateLater:disabled {{
+    color: #5A6070;
+    border-color: rgba(255, 255, 255, 18);
+}}
+QLabel#updateStatus {{
+    color: {MUTED};
+    font-size: {fs(11)}px;
+    font-weight: 600;
+    background: transparent;
 }}
 QLabel#presetDomains {{
     font-family: Consolas, "Cascadia Mono", monospace;

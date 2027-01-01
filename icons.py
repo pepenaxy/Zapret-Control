@@ -182,6 +182,25 @@ def _telegram(p):
     _line(p, 10.8, 14.4, 15.6, 12.0)
 
 
+
+
+def _rocket(p):
+    """Ракета обновления (сетка 24×24)."""
+    body = QPainterPath()
+    body.moveTo(QPointF(12.0, 2.6))
+    body.cubicTo(QPointF(15.4, 5.0), QPointF(16.8, 8.6), QPointF(16.6, 13.0))
+    body.lineTo(QPointF(15.2, 16.2))
+    body.lineTo(QPointF(8.8, 16.2))
+    body.lineTo(QPointF(7.4, 13.0))
+    body.cubicTo(QPointF(7.2, 8.6), QPointF(8.6, 5.0), QPointF(12.0, 2.6))
+    body.closeSubpath()
+    p.drawPath(body)
+    _polyline(p, [(8.4, 11.4), (4.8, 14.6), (5.2, 17.6), (8.8, 16.0)])
+    _polyline(p, [(15.6, 11.4), (19.2, 14.6), (18.8, 17.6), (15.2, 16.0)])
+    _circle(p, 12.0, 9.2, 1.75)
+    _polyline(p, [(10.2, 17.4), (12.0, 21.4), (13.8, 17.4)])
+
+
 _DRAWERS = {
     "home": _home,
     "diag": _diag,
@@ -196,6 +215,7 @@ _DRAWERS = {
     "download": _download,
     "send": _send,
     "telegram": _telegram,
+    "rocket": _rocket,
 }
 
 

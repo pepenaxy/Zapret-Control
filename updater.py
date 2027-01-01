@@ -386,19 +386,99 @@ def _bat_value(path: str) -> str:
     return str(path).replace("%", "%%").replace('"', "")
 
 
+def _clean_swap_environment(base_env: dict = None) -> dict:
+    """Окружение для .bat подмены без переменных и путей старого PyInstaller _MEI*.
+
+    Однофайловый загрузчик оставляет в окружении _MEIPASS2 и добавляет свою
+    временную папку _MEI* в PATH. Если передать это новому exe, он попытается
+    искать там PySide6/shiboken6 после удаления старой распаковки.
+    """
+    env = dict(os.environ if base_env is None else base_env)
+    for key in list(env.keys()):
+        low = key.lower()
+        if low in ("_meipass2", "_meipass", "pyinstaller_reset_environment", "pythonhome", "pythonpath"):
+            env.pop(key, None)
+        elif low in (
+            "qt_plugin_path",
+            "qml2_import_path",
+            "qt_qpa_platform_plugin_path",
+        ) and "_mei" in str(env.get(key, "")).lower():
+            env.pop(key, None)
+    path_key = "PATH"
+    for key in env:
+        if key.lower() == "path":
+            path_key = key
+            break
+    parts = str(env.get(path_key, "")).split(os.pathsep)
+    clean_parts = [part for part in parts if part and "_mei" not in part.lower()]
+    env[path_key] = os.pathsep.join(clean_parts)
+    return env
+
+
+def validate_shell_binary(path: str, expected_size: int = 0, expected_digest: str = "") -> str:
+    """Проверить скачанный .exe оболочки: наличие, размер, заголовок MZ и SHA-256.
+
+    Возвращает фактический SHA-256. Бросает UpdateError при любой проблеме.
+    """
+    if not path or not os.path.isfile(path):
+        raise UpdateError("Скачанный файл обновления не найден.")
+    actual_size = os.path.getsize(path)
+    if actual_size < 512:
+        raise UpdateError(f"Скачанный файл обновления слишком мал ({actual_size} байт).")
+    if expected_size and actual_size != int(expected_size):
+        raise UpdateError(
+            f"Размер скачанного обновления не совпадает: получено {actual_size} байт, "
+            f"ожидалось {int(expected_size)} байт."
+        )
+    try:
+        with open(path, "rb") as fh:
+            header = fh.read(2)
+    except OSError as exc:
+        raise UpdateError(f"Не удалось прочитать скачанный файл обновления: {exc}") from exc
+    if header != b"MZ":
+        raise UpdateError("Скачанный файл не является исполняемым файлом Windows (нет заголовка MZ).")
+
+    digest = hashlib.sha256()
+    try:
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError as exc:
+        raise UpdateError(f"Не удалось проверить SHA-256 обновления: {exc}") from exc
+    actual_hash = digest.hexdigest().lower()
+
+    expected = (expected_digest or "").strip().lower()
+    if expected.startswith("sha256:"):
+        expected = expected.split(":", 1)[1].strip()
+    if expected and len(expected) == 64:
+        if actual_hash != expected:
+            raise UpdateError(
+                "Контрольная сумма SHA-256 скачанного файла не совпадает с релизом GitHub."
+            )
+    return actual_hash
+
+
 def build_swap_bat(new_path: str, target_path: str, pid: int, restart: bool = True,
                    launch_args: list = None) -> str:
     """Текст .bat: ждёт выхода PID, заменяет .exe и перезапускает с теми же аргументами.
 
     Ожидание идёт через tasklist + timeout (без PowerShell); замена — move /Y,
-    после успешной замены скрипт запускает обновлённый exe и удаляет сам себя.
+    после успешной замены скрипт запускает обновлённый exe из его рабочей папки
+    и удаляет сам себя.
     """
+    app_dir = os.path.dirname(os.path.abspath(target_path))
     lines = [
         "@echo off",
         "setlocal EnableExtensions",
         "chcp 65001 >nul",
+        'rem Сброс окружения PyInstaller старого загрузчика (иначе shiboken6 ищется в удалённой _MEI*)',
+        'set "_MEIPASS2="',
+        'set "PYINSTALLER_RESET_ENVIRONMENT=1"',
+        'set "_MEIPASS="',
         f'set "NEW_PATH={_bat_value(new_path)}"',
         f'set "TARGET_PATH={_bat_value(target_path)}"',
+        f'set "APP_DIR={_bat_value(app_dir)}"',
+        f'set "APP_EXE={_bat_value(target_path)}"',
         f'set "OLD_PID={int(pid)}"',
         "set /a REPLACE_TRY=0",
         ":wait_old",
@@ -419,8 +499,13 @@ def build_swap_bat(new_path: str, target_path: str, pid: int, restart: bool = Tr
     ]
     if restart:
         import subprocess as _sp
-        cmdline = _sp.list2cmdline([target_path] + list(launch_args or []))
-        lines.append(f'start "" {cmdline}')
+        args = list(launch_args or [])
+        args_part = (" " + _sp.list2cmdline(args)) if args else ""
+        lines.extend([
+            'set "_MEIPASS2="',
+            'set "PYINSTALLER_RESET_ENVIRONMENT=1"',
+            f'start "" /D "%APP_DIR%" "%APP_EXE%"{args_part}',
+        ])
     lines.extend([
         ":cleanup",
         'del /F /Q "%~f0" >nul 2>&1',
@@ -429,7 +514,7 @@ def build_swap_bat(new_path: str, target_path: str, pid: int, restart: bool = Tr
 
 
 def launch_swap_bat(bat_path: str) -> None:
-    """Запустить .bat подмены отдельным скрытым процессом (переживает выход приложения)."""
+    """Запустить .bat подмены скрытым процессом с очищенным окружением PyInstaller."""
     subprocess.Popen(
         ["cmd.exe", "/c", bat_path],
         creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
@@ -438,6 +523,7 @@ def launch_swap_bat(bat_path: str) -> None:
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         close_fds=True,
+        env=_clean_swap_environment(),
     )
 
 
@@ -462,14 +548,18 @@ def apply_shell_update(info: ShellUpdateInfo, progress=None, progress_info=None)
 
     emit("Скачивание обновления оболочки…")
     try:
+        expected_size = int(getattr(info, "asset_size", 0) or 0)
+        expected_digest = getattr(info, "digest", "") or ""
         _download(
             info.download_url,
             new_path,
             progress=lambda pct: emit(f"Скачивание оболочки… {pct}%"),
-            expected_size=int(getattr(info, "asset_size", 0) or 0),
-            expected_digest=getattr(info, "digest", "") or "",
+            expected_size=expected_size,
+            expected_digest=expected_digest,
             bytes_progress=progress_info,
         )
+        # Дополнительная проверка перед заменой: размер, MZ-заголовок и SHA-256 из GitHub API.
+        validate_shell_binary(new_path, expected_size=expected_size, expected_digest=expected_digest)
     except Exception:
         try:
             if os.path.isfile(new_path):
