@@ -119,7 +119,7 @@ class PowerButton(QWidget):
         changed = style != self._style
         self._style = style
         if style == "anime":
-            self.setFixedSize(360, 340)
+            self.setFixedSize(420, 366)
             self._load_anime_sprite()
         else:
             self.setFixedSize(200, 200)
@@ -502,19 +502,19 @@ class PowerButton(QWidget):
         accent = QColor("#34D399") if running else QColor("#FF4D6D")
 
         # Спрайт вписываем по ширине; оставляем место для свечения и волны.
-        sprite_w = int(round(w * 0.945))
+        sprite_w = int(round(w * 0.952))
         pix = self._scaled_anime(sprite_w)
         if pix.isNull():
             self._paint_anime_fallback(painter, w, h, t, hover)
             return
         sprite_h = pix.height()
         ox = (w - sprite_w) / 2.0
-        oy = 14.0
+        oy = 8.0
 
         # Точка кнопки на лампе (в координатах виджета) для ореола/волны.
         dome_x = ox + float(pix.width()) * self.ANIME_DOME[0]
         dome_y = oy + float(pix.height()) * self.ANIME_DOME[1]
-        button_r = max(38.0, float(pix.width()) * 0.145)
+        button_r = max(42.0, float(pix.width()) * 0.145)
 
         # 1) Мягкая аура за персонажем.
         aura_center = QPointF(dome_x, dome_y)

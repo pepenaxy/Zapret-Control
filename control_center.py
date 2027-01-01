@@ -101,8 +101,8 @@ class ControlCenterDialog(QDialog):
         root_layout.addWidget(self.title_bar)
 
         body = QVBoxLayout()
-        body.setContentsMargins(20, 6, 20, 16)
-        body.setSpacing(10)
+        body.setContentsMargins(20, 4, 20, 12)
+        body.setSpacing(8)
         root_layout.addLayout(body, 1)
 
         # --- Вкладки -----------------------------------------------------------
@@ -194,7 +194,7 @@ class ControlCenterDialog(QDialog):
         sys_container.setObjectName("pageScrollContent")
         sys_container.setAttribute(Qt.WA_TranslucentBackground, True)
         sys_layout = QVBoxLayout(sys_container)
-        sys_layout.setContentsMargins(2, 4, 8, 6)
+        sys_layout.setContentsMargins(2, 4, 8, 14)
         sys_layout.addWidget(self.system_page)
         tab_sys_scroll.setWidget(sys_container)
         self.sys_scroll = tab_sys_scroll

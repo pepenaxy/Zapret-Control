@@ -811,3 +811,149 @@ class ToggleSwitch(QWidget):
         painter.setBrush(QColor("#FFFFFF"))
         painter.drawEllipse(QPointF(x, cy), knob_r, knob_r)
         painter.end()
+
+class AutostartSwitch(QWidget):
+    """Цельный компактный переключатель «Автозапуск: ДА / НЕТ».
+
+    Один стеклянный пилл без лишних коробок: слева подпись, справа два
+    сегмента ДА / НЕТ; активный сегмент подсвечивается цветом состояния
+    (зелёный для ДА, кораллово-красный для НЕТ).
+    """
+
+    toggled = Signal(bool)
+
+    OFF_COLOR = QColor("#F87171")
+    ON_COLOR = QColor("#10B981")
+
+    def __init__(self, checked: bool = False, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(182, 28)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAttribute(Qt.WA_Hover, True)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self._checked = bool(checked)
+        self._hover_seg = ""
+        self._accent = QColor(theme.DEFAULT_ACCENT)
+
+    def set_accent(self, color_hex: str) -> None:
+        color = QColor(color_hex or "")
+        if color.isValid():
+            self._accent = color
+            self.update()
+
+    def isChecked(self) -> bool:
+        return self._checked
+
+    def setChecked(self, checked: bool, emit: bool = False) -> None:
+        checked = bool(checked)
+        changed = checked != self._checked
+        self._checked = checked
+        self.update()
+        if emit and changed:
+            self.toggled.emit(checked)
+
+    def _segments(self):
+        # Координаты сегментов ДА / НЕТ внутри пилла (справа).
+        seg_w = 34.0
+        gap = 4.0
+        margin = 4.0
+        x_no = self.width() - margin - seg_w
+        x_yes = x_no - gap - seg_w
+        return QRectF(x_no, margin, seg_w, self.height() - margin * 2), QRectF(x_yes, margin, seg_w, self.height() - margin * 2)
+
+    def _segment_at(self, pos) -> str:
+        rect_no, rect_yes = self._segments()
+        if rect_yes.contains(pos):
+            return "yes"
+        if rect_no.contains(pos):
+            return "no"
+        return ""
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self.isEnabled() and self.rect().contains(event.position().toPoint()):
+            pos = event.position()
+            seg = self._segment_at(pos)
+            if seg == "yes":
+                self.setChecked(True, emit=True)
+            elif seg == "no":
+                self.setChecked(False, emit=True)
+            else:
+                self.setChecked(not self._checked, emit=True)
+        super().mouseReleaseEvent(event)
+
+    def enterEvent(self, event):
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hover_seg = ""
+        self.update()
+        super().leaveEvent(event)
+
+    def mouseMoveEvent(self, event):
+        seg = self._segment_at(event.position())
+        if seg != self._hover_seg:
+            self._hover_seg = seg
+            self.update()
+        super().mouseMoveEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.TextAntialiasing, True)
+        w, h = float(self.width()), float(self.height())
+        rect = QRectF(0.5, 0.5, w - 1.0, h - 1.0)
+        radius = rect.height() / 2.0
+        enabled = self.isEnabled()
+
+        # Лёгкая стеклянная капсула-пилл.
+        painter.setPen(QPen(QColor(255, 255, 255, 30 if enabled else 16), 1.0))
+        painter.setBrush(QColor(255, 255, 255, 14 if enabled else 8))
+        painter.drawRoundedRect(rect, radius, radius)
+
+        # Подпись слева.
+        font = QFont("Segoe UI", 9, QFont.DemiBold)
+        painter.setFont(font)
+        painter.setPen(QColor("#C9CEDB") if enabled else QColor("#6B7280"))
+        label_rect = QRectF(10.0, 0.0, w - 86.0, h)
+        painter.drawText(label_rect, Qt.AlignVCenter | Qt.AlignLeft, "Автозапуск")
+
+        rect_no, rect_yes = self._segments()
+        for key, seg_rect, text, color in (
+            ("yes", rect_yes, "ДА", self.ON_COLOR),
+            ("no", rect_no, "НЕТ", self.OFF_COLOR),
+        ):
+            active = (key == "yes") == self._checked
+            hovered = key == self._hover_seg and enabled
+            seg_radius = seg_rect.height() / 2.0
+            if active:
+                fill = QColor(color)
+                fill.setAlpha(225 if enabled else 110)
+                # мягкое свечение активного сегмента
+                if enabled:
+                    glow = QRadialGradient(seg_rect.center(), seg_rect.width() * 1.35)
+                    gc = QColor(color)
+                    gc.setAlpha(70)
+                    glow.setColorAt(0.0, gc)
+                    glow.setColorAt(1.0, QColor(color.red(), color.green(), color.blue(), 0))
+                    painter.setPen(Qt.NoPen)
+                    painter.setBrush(glow)
+                    painter.drawEllipse(seg_rect.center(), seg_rect.width() * 1.2, seg_rect.height() * 1.1)
+                painter.setPen(QPen(QColor(255, 255, 255, 70), 1.0))
+                painter.setBrush(fill)
+                painter.drawRoundedRect(seg_rect, seg_radius, seg_radius)
+                text_color = QColor("#062117") if key == "yes" else QColor("#2B0509")
+                if not enabled:
+                    text_color.setAlpha(170)
+            else:
+                if hovered:
+                    painter.setPen(Qt.NoPen)
+                    painter.setBrush(QColor(255, 255, 255, 18))
+                    painter.drawRoundedRect(seg_rect, seg_radius, seg_radius)
+                text_color = QColor("#9AA1B2") if enabled else QColor("#5A6070")
+            seg_font = QFont("Segoe UI", 8, QFont.ExtraBold if active else QFont.DemiBold)
+            painter.setFont(seg_font)
+            painter.setPen(text_color)
+            painter.drawText(seg_rect, Qt.AlignCenter, text)
+        painter.end()

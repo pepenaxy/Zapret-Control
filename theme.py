@@ -201,32 +201,32 @@ QPushButton#ccTab:checked {{
     color: #FFFFFF;
 }}
 QLabel#hudBadge {{
-    font-size: {fs(12)}px;
+    font-size: {fs(11)}px;
     font-weight: 700;
-    color: #FFFFFF;
-    background: {rgba(accent, 52)};
-    border: 1px solid {rgba(accent, 160)};
-    border-radius: 10px;
-    padding: 5px 11px;
+    color: #EAF7FF;
+    background: {rgba(accent, 32)};
+    border: 1px solid {rgba(accent, 58)};
+    border-radius: 14px;
+    padding: 0px 12px;
 }}
 QLabel#hudStatus {{
     font-size: {fs(11)}px;
     font-weight: 600;
     color: {MUTED};
-    background: rgba(13, 16, 26, 140);
-    border: 1px solid {white_border(30)};
-    border-radius: 10px;
-    padding: 5px 10px;
+    background: rgba(255, 255, 255, 10);
+    border: 1px solid rgba(255, 255, 255, 20);
+    border-radius: 14px;
+    padding: 0px 12px;
 }}
 QLabel#hudStatus[state="on"] {{
     color: #A7F3D0;
-    border: 1px solid rgba(16, 185, 129, 130);
-    background: rgba(16, 185, 129, 34);
+    border: 1px solid rgba(16, 185, 129, 70);
+    background: rgba(16, 185, 129, 28);
 }}
 QLabel#hudStatus[state="off"] {{
     color: #FECACA;
-    border: 1px solid rgba(248, 113, 113, 120);
-    background: rgba(248, 113, 113, 30);
+    border: 1px solid rgba(248, 113, 113, 64);
+    background: rgba(248, 113, 113, 24);
 }}
 QLabel#toggleState {{
     font-size: {fs(11)}px;

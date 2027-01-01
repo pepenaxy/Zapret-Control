@@ -105,7 +105,7 @@ class InstallerDialog(QDialog):
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
 
-        title_bar = TitleBar("Установка Zapret Control", config.SHELL_VERSION,
+        title_bar = TitleBar("Установка Zapret Control", f"v{config.SHELL_VERSION}",
                              with_gear=False, with_diag=False)
         title_bar.close_clicked.connect(self.reject)
         root_layout.addWidget(title_bar)

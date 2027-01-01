@@ -55,7 +55,7 @@ from diagnostics_page import PING_TARGETS, probe_service
 from logger import log_event
 from update_dialog import UpdateDialog
 from visuals import NeonPanel
-from widgets import PowerButton, TitleBar, ToggleSwitch
+from widgets import AutostartSwitch, PowerButton, TitleBar
 from window_identity import apply_taskbar_identity
 
 
@@ -314,31 +314,25 @@ class MainWindow(QWidget):
 
         self.strategy_badge = QLabel("Стратегия —")
         self.strategy_badge.setObjectName("hudBadge")
+        self.strategy_badge.setFixedHeight(28)
+        self.strategy_badge.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
         hud_layout.addWidget(self.strategy_badge)
 
-        self.hud_status = QLabel("Проверка…")
+        self.hud_status = QLabel("● Проверка…")
         self.hud_status.setObjectName("hudStatus")
+        self.hud_status.setFixedHeight(28)
+        self.hud_status.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
         self.hud_status.setProperty("state", "off")
         hud_layout.addWidget(self.hud_status)
 
         hud_layout.addStretch(1)
 
-        self.home_autostart_label = QLabel("Автозапуск с Windows")
-        self.home_autostart_label.setObjectName("hintText")
-        hud_layout.addWidget(self.home_autostart_label)
-
-        self.autostart_switch = ToggleSwitch(False)
+        self.autostart_switch = AutostartSwitch(False)
         self.autostart_switch.set_accent(colors["accent"])
         self.autostart_switch.setEnabled(False)
+        self.autostart_switch.setToolTip("Автозапуск с Windows: НЕТ")
         self.autostart_switch.toggled.connect(self._on_home_autostart_toggled)
         hud_layout.addWidget(self.autostart_switch)
-
-        self.autostart_state_label = QLabel("НЕТ")
-        self.autostart_state_label.setObjectName("toggleState")
-        self.autostart_state_label.setProperty("state", "off")
-        self.autostart_state_label.setAlignment(Qt.AlignCenter)
-        self.autostart_state_label.setToolTip("Автозапуск с Windows: НЕТ")
-        hud_layout.addWidget(self.autostart_state_label)
 
         divider = QFrame()
         divider.setFixedSize(1, 26)
@@ -441,9 +435,10 @@ class MainWindow(QWidget):
     # ------------------------------------------------------- HUD / стратегии ---
     def _set_hud_status(self, running: bool, text: str = None) -> None:
         state = "on" if running else "off"
-        label_text = text if text is not None else ("Запущена" if running else "Остановлена")
+        label_text = text if text is not None else ("● Работает" if running else "● Остановлена")
         self.hud_status.setText(label_text)
         self.hud_status.setProperty("state", state)
+        self.hud_status.setToolTip("Служба zapret: " + ("работает" if running else "остановлена"))
         self.hud_status.style().unpolish(self.hud_status)
         self.hud_status.style().polish(self.hud_status)
         self.hud_status.update()
@@ -453,15 +448,9 @@ class MainWindow(QWidget):
         self.autostart_switch.blockSignals(True)
         self.autostart_switch.setChecked(self._autostart_enabled, emit=False)
         self.autostart_switch.blockSignals(False)
-        if hasattr(self, "autostart_state_label"):
-            self.autostart_state_label.setText("ДА" if self._autostart_enabled else "НЕТ")
-            self.autostart_state_label.setProperty("state", "on" if self._autostart_enabled else "off")
-            self.autostart_state_label.setToolTip(
-                "Автозапуск с Windows: " + ("ДА" if self._autostart_enabled else "НЕТ")
-            )
-            self.autostart_state_label.style().unpolish(self.autostart_state_label)
-            self.autostart_state_label.style().polish(self.autostart_state_label)
-            self.autostart_state_label.update()
+        self.autostart_switch.setToolTip(
+            "Автозапуск с Windows: " + ("ДА" if self._autostart_enabled else "НЕТ")
+        )
 
     # ------------------------------------------------------------- сайдбар ---
     def _toggle_sidebar(self) -> None:
@@ -1228,7 +1217,7 @@ class MainWindow(QWidget):
 
     def _on_dialog_autostart_changed(self, enabled: bool) -> None:
         self._set_autostart_visual(bool(enabled))
-        self._autostart_switch.setEnabled(True)
+        self.autostart_switch.setEnabled(True)
 
     def _on_dialog_minimized_changed(self, minimized: bool) -> None:
         self._visual["minimized"] = bool(minimized)
