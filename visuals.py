@@ -97,17 +97,6 @@ _FONT_POINTS = {"small": 9, "normal": 10, "large": 12}
 DEFAULT_FONT = "Segoe UI"
 DEFAULT_FONT_SIZE = "normal"
 
-# Поля ИИ-Агента (сохраняются в тот же config.json)
-AI_PROVIDERS = ("pollinations", "groq", "mistral", "openrouter", "gemini")
-DEFAULT_AI_MODELS = {
-    "pollinations": "openai",
-    "groq": "llama-3.3-70b-versatile",
-    "mistral": "mistral-small-latest",
-    "openrouter": "openrouter/free",
-    "gemini": "gemini-2.5-flash",
-}
-DEFAULT_AI_PROVIDER = "pollinations"
-
 # Пресеты основного цвета текста: (название, hex)
 DEFAULT_TEXT_COLOR = "#E8EAF0"
 TEXT_COLOR_PRESETS = [
@@ -163,9 +152,6 @@ def _default_settings() -> dict:
         "font": DEFAULT_FONT,
         "font_size": DEFAULT_FONT_SIZE,
         "text_color": "",
-        "ai_provider": DEFAULT_AI_PROVIDER,
-        "ai_api_key": "",
-        "ai_model": DEFAULT_AI_MODELS[DEFAULT_AI_PROVIDER],
     }
 
 
@@ -203,17 +189,6 @@ def load_settings() -> dict:
     text_color = data.get("text_color")
     if isinstance(text_color, str) and is_hex_color(text_color):
         result["text_color"] = text_color.strip().upper()
-    provider = data.get("ai_provider")
-    if provider in AI_PROVIDERS:
-        result["ai_provider"] = provider
-    key = data.get("ai_api_key")
-    if isinstance(key, str):
-        result["ai_api_key"] = key.strip()
-    model = data.get("ai_model")
-    if isinstance(model, str) and model.strip():
-        result["ai_model"] = model.strip()
-    else:
-        result["ai_model"] = DEFAULT_AI_MODELS[result["ai_provider"]]
     return result
 
 
@@ -242,15 +217,6 @@ def save_settings(data: dict) -> None:
     font = data.get("font") if data.get("font") in FONT_FAMILIES else DEFAULT_FONT
     font_size = data.get("font_size") if data.get("font_size") in _FONT_SCALES else DEFAULT_FONT_SIZE
 
-    provider = current("ai_provider", DEFAULT_AI_PROVIDER)
-    provider = provider if provider in AI_PROVIDERS else DEFAULT_AI_PROVIDER
-    api_key = current("ai_api_key", "")
-    api_key = api_key.strip() if isinstance(api_key, str) else ""
-    model = current("ai_model", "")
-    model = model.strip() if isinstance(model, str) else ""
-    if not model:
-        model = DEFAULT_AI_MODELS[provider]
-
     payload = {
         "theme": theme_id,
         "theme_title": THEMES[theme_id]["title"],
@@ -260,9 +226,6 @@ def save_settings(data: dict) -> None:
         "font": font,
         "font_size": font_size,
         "text_color": text_color,
-        "ai_provider": provider,
-        "ai_api_key": api_key,
-        "ai_model": model,
     }
     try:
         with open(config.CONFIG_JSON, "w", encoding="utf-8", newline="\n") as fh:

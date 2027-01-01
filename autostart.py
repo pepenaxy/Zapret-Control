@@ -47,14 +47,18 @@ def _out(res: subprocess.CompletedProcess) -> str:
 
 
 def task_command(minimized: bool = True) -> str:
-    """Команда запуска для задачи планировщика (pythonw без консоли)."""
+    """Команда запуска для задачи планировщика (pythonw без консоли).
+
+    Всегда передаёт --autostart (умный старт с Автонастройкой) и дополнительно
+    --minimized, если включено сворачивание окна в системный трей.
+    """
     exe = sys.executable
     if exe.lower().endswith("python.exe"):
         candidate = exe[: -len("python.exe")] + "pythonw.exe"
         if os.path.isfile(candidate):
             exe = candidate
     script = os.path.join(config.APP_DIR, "ZapretControl.pyw")
-    cmd = f'"{exe}" "{script}"'
+    cmd = f'"{exe}" "{script}" --autostart'
     if minimized:
         cmd += " --minimized"
     return cmd

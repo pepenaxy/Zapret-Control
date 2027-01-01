@@ -16,10 +16,18 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPen, QRadialGradient
+from PySide6.QtGui import (
+    QColor,
+    QConicalGradient,
+    QFont,
+    QFontMetrics,
+    QLinearGradient,
+    QPainter,
+    QPen,
+    QRadialGradient,
+)
 from PySide6.QtWidgets import (
     QFrame,
-    QGraphicsDropShadowEffect,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -144,112 +152,76 @@ class TitleBar(QWidget):
         self.update_btn.setVisible(False)
 
 
-class GlowButton(QWidget):
-    """Крупная круглая кнопка ВКЛЮЧИТЬ/ВЫКЛЮЧИТЬ с пульсирующим неоновым ореолом.
+class PowerButton(QWidget):
+    """Крупная круглая кнопка ВКЛЮЧИТЬ/ВЫКЛЮЧИТЬ с живой многослойной анимацией.
 
-    Ореол — QGraphicsDropShadowEffect; радиус размытия плавно пульсирует
-    через QPropertyAnimation, цвет берётся из активной темы/акцента.
+    Отрисовка идёт через QPainter с частотой ~30 FPS (QTimer, 33 мс). Слои:
+      * мягкое пульсирующее свечение вокруг кнопки;
+      * при включённой службе — расходящиеся круговые волны (ripple) и
+        вращающееся неоновое кольцо-дуга энергии;
+      * переливающийся конический градиент диска + радиальный блик и рамка;
+      * при наведении — плавное увеличение масштаба и яркости свечения.
     """
 
     clicked = Signal()
 
     DIAMETER = 136
-    GLOW_RADIUS = 96
-    HALO_DURATION_MS = 2400
+    GLOW_RADIUS = 90
+    FPS_INTERVAL_MS = 33  # ~30 FPS
+    RIPPLE_COUNT = 3
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFixedSize(200, 200)
         self.setCursor(Qt.PointingHandCursor)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_Hover, True)
 
         self._running = False
         self._clickable = True
         self._hover = 0.0
-        self._pulse = 0.0
 
         self._accent = QColor(theme.DEFAULT_ACCENT)
         self._accent2 = QColor(theme.DEFAULT_ACCENT2)
         self._glow = QColor(theme.DEFAULT_ACCENT)
 
-        self._halo = QGraphicsDropShadowEffect(self)
-        self._halo.setOffset(0.0, 0.0)
-        self._halo.setBlurRadius(30.0)
-        self._halo.setColor(QColor(self._glow))
-        self.setGraphicsEffect(self._halo)
-
-        self._halo_anim = QPropertyAnimation(self._halo, b"blurRadius", self)
-        self._halo_anim.setDuration(self.HALO_DURATION_MS)
-        self._halo_anim.setLoopCount(-1)
-        self._halo_anim.setEasingCurve(QEasingCurve.InOutSine)
-
         self._hover_anim = QPropertyAnimation(self, b"hover", self)
         self._hover_anim.setDuration(180)
         self._hover_anim.setEasingCurve(QEasingCurve.OutCubic)
 
-        self._pulse_timer = QTimer(self)
-        self._pulse_timer.setInterval(40)
-        self._pulse_timer.timeout.connect(self._tick_pulse)
         self._clock = QElapsedTimer()
-
-        self._restart_halo()
+        self._clock.start()
+        self._timer = QTimer(self)
+        self._timer.setInterval(self.FPS_INTERVAL_MS)
+        self._timer.timeout.connect(self.update)
+        self._timer.start()
 
     # --- Свойства анимации ----------------------------------------------------
     def _get_hover(self) -> float:
         return self._hover
 
     def _set_hover(self, value: float) -> None:
-        self._hover = float(value)
+        self._hover = max(0.0, min(1.0, float(value)))
         self.update()
 
     hover = Property(float, _get_hover, _set_hover)
 
-    # --- Тема -----------------------------------------------------------------
+    # --- Тема и состояние -----------------------------------------------------
     def set_theme(self, theme_dict: dict) -> None:
         self._accent = QColor(theme_dict.get("accent", theme.DEFAULT_ACCENT))
         self._accent2 = QColor(theme_dict.get("accent2", theme.DEFAULT_ACCENT2))
         self._glow = QColor(theme_dict.get("glow", theme_dict.get("accent", theme.DEFAULT_ACCENT)))
-        self._restart_halo()
         self.update()
 
-    def _halo_color(self) -> QColor:
-        color = QColor(self._glow)
-        color.setAlpha(235 if self._running else 115)
-        return color
-
-    def _restart_halo(self) -> None:
-        self._halo.setColor(self._halo_color())
-        low, high = (46.0, 88.0) if self._running else (14.0, 30.0)
-        self._halo_anim.stop()
-        self._halo_anim.setStartValue(low)
-        self._halo_anim.setKeyValueAt(0.5, high)
-        self._halo_anim.setEndValue(low)
-        self._halo_anim.start()
-
-    # --- Состояние -------------------------------------------------------------
     def set_running(self, running: bool) -> None:
         if self._running == running:
             return
         self._running = running
-        if running:
-            self._clock.start()
-            self._pulse_timer.start()
-        else:
-            self._pulse_timer.stop()
-            self._pulse = 0.0
-        self._restart_halo()
         self.update()
 
     def set_clickable(self, clickable: bool) -> None:
         self._clickable = clickable
         self.setCursor(Qt.PointingHandCursor if clickable else Qt.ArrowCursor)
-
-    def _tick_pulse(self) -> None:
-        if not self._clock.isValid():
-            self._clock.start()
-        phase = (self._clock.elapsed() % 2600) / 2600.0
-        self._pulse = 0.5 + 0.5 * math.sin(phase * 2.0 * math.pi)
-        self.update()
 
     # --- События ---------------------------------------------------------------
     def enterEvent(self, event):
@@ -275,59 +247,142 @@ class GlowButton(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
         painter.setRenderHint(QPainter.TextAntialiasing, True)
 
-        cx = self.width() / 2.0
-        cy = self.height() / 2.0
+        w, h = float(self.width()), float(self.height())
+        cx, cy = w / 2.0, h / 2.0
+        t = (self._clock.elapsed() / 1000.0) if self._clock.isValid() else 0.0
+        hover = self._hover
+
         if self._running:
+            base = QColor("#34D399")
+            base2 = QColor("#059669")
+            glow = QColor("#10B981")
+            light_boost = 146
+        else:
             base = QColor(self._accent)
             base2 = QColor(self._accent2)
-            glow_strength = 0.56 + 0.20 * self._pulse
-        else:
-            base = QColor(theme.BLUE)
-            base2 = QColor("#1E40AF")
-            glow_strength = 0.42
-        glow_strength = min(1.0, glow_strength + 0.16 * self._hover)
+            glow = QColor(self._glow)
+            light_boost = 132
+        if not base.isValid():
+            base = QColor(theme.DEFAULT_ACCENT)
+        if not base2.isValid():
+            base2 = QColor(theme.DEFAULT_ACCENT2)
+        if not glow.isValid():
+            glow = QColor(base)
 
+        radius = self.DIAMETER / 2.0
+        gr, gg, gb = glow.red(), glow.green(), glow.blue()
+
+        # При наведении вся композиция плавно увеличивается вокруг центра.
+        scale = 1.0 + 0.055 * hover
+        painter.save()
+        painter.translate(cx, cy)
+        painter.scale(scale, scale)
+        painter.translate(-cx, -cy)
+
+        # 1) Пульсирующее внешнее свечение -------------------------------------
+        pulse = 0.5 + 0.5 * math.sin(t * 2.3)
+        strength = (0.60 + 0.16 * pulse if self._running else 0.36 + 0.05 * pulse)
+        strength = min(1.15, strength + 0.20 * hover)
         outer = QRadialGradient(QPointF(cx, cy), self.GLOW_RADIUS)
-        outer.setColorAt(0.0, QColor(base.red(), base.green(), base.blue(), int(150 * glow_strength)))
-        outer.setColorAt(0.55, QColor(base.red(), base.green(), base.blue(), int(72 * glow_strength)))
-        outer.setColorAt(0.82, QColor(base.red(), base.green(), base.blue(), int(26 * glow_strength)))
-        outer.setColorAt(1.0, QColor(base.red(), base.green(), base.blue(), 0))
+        outer.setColorAt(0.0, QColor(gr, gg, gb, int(155 * strength)))
+        outer.setColorAt(0.48, QColor(gr, gg, gb, int(78 * strength)))
+        outer.setColorAt(0.78, QColor(gr, gg, gb, int(28 * strength)))
+        outer.setColorAt(1.0, QColor(gr, gg, gb, 0))
         painter.setPen(Qt.NoPen)
         painter.setBrush(outer)
         painter.drawEllipse(QPointF(cx, cy), self.GLOW_RADIUS, self.GLOW_RADIUS)
 
-        radius = self.DIAMETER / 2.0
-        disc = QRadialGradient(QPointF(cx - 20, cy - 26), radius * 1.9)
-        light = base.lighter(int(132 + 16 * self._hover))
-        dark = base2.darker(int(112 + 8 * self._hover))
-        disc.setColorAt(0.0, light)
-        disc.setColorAt(0.55, base)
-        disc.setColorAt(1.0, dark)
-        painter.setBrush(disc)
+        # 2) Расходящиеся волны-ripple при включённой службе --------------------
+        if self._running:
+            painter.setBrush(Qt.NoBrush)
+            for index in range(self.RIPPLE_COUNT):
+                phase = (t * 0.52 + index / float(self.RIPPLE_COUNT)) % 1.0
+                ripple_r = radius + 4.0 + phase * 20.0
+                alpha = int(135 * ((1.0 - phase) ** 2))
+                if alpha < 3:
+                    continue
+                pen = QPen(QColor(gr, gg, gb, alpha), 1.8 + 1.2 * (1.0 - phase))
+                painter.setPen(pen)
+                painter.drawEllipse(QPointF(cx, cy), ripple_r, ripple_r)
+
+        # 3) Вращающееся неоновое кольцо-дуга энергии ---------------------------
+        if self._running:
+            ring_r = radius + 9.0
+            arc_rect = QRectF(cx - ring_r, cy - ring_r, ring_r * 2.0, ring_r * 2.0)
+            spin = (t * 138.0) % 360.0
+            core = QColor(base).lighter(122)
+            painter.setBrush(Qt.NoBrush)
+            for span, width, alpha, color, offset in (
+                (150.0, 9.0, 48, QColor(gr, gg, gb), 0.0),
+                (150.0, 3.4, 238, core, 0.0),
+                (64.0, 2.6, 185, QColor(base2).lighter(135), 170.0),
+            ):
+                pen = QPen(QColor(color.red(), color.green(), color.blue(), alpha), width)
+                pen.setCapStyle(Qt.RoundCap)
+                painter.setPen(pen)
+                start = spin + offset
+                painter.drawArc(arc_rect, int(round(start * 16)), int(round(span * 16)))
+
+            # Светящаяся точка-искра на конце основной дуги.
+            tip_angle = math.radians(spin + 150.0)
+            tip_x = cx + ring_r * math.cos(tip_angle)
+            tip_y = cy - ring_r * math.sin(tip_angle)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(255, 255, 255, 225))
+            painter.drawEllipse(QPointF(tip_x, tip_y), 2.4, 2.4)
+
+        # 4) Диск с переливающимся коническим градиентом ------------------------
+        conical_angle = (t * (118.0 if self._running else 42.0)) % 360.0
+        disc = QConicalGradient(QPointF(cx, cy), conical_angle)
+        disc.setColorAt(0.0, base.lighter(int(light_boost + 18 * hover)))
+        disc.setColorAt(0.28, base)
+        disc.setColorAt(0.55, base2)
+        disc.setColorAt(0.80, base.lighter(122))
+        disc.setColorAt(1.0, base.lighter(int(light_boost + 18 * hover)))
         painter.setPen(Qt.NoPen)
+        painter.setBrush(disc)
         painter.drawEllipse(QPointF(cx, cy), radius, radius)
 
-        ring = QColor(255, 255, 255, int(40 + 30 * self._hover))
-        painter.setBrush(Qt.NoBrush)
-        painter.setPen(QPen(ring, 1.2))
-        painter.drawEllipse(QPointF(cx, cy), radius - 1.2, radius - 1.2)
+        # Объёмный радиальный блик поверх диска.
+        highlight = QRadialGradient(
+            QPointF(cx - radius * 0.32, cy - radius * 0.36), radius * 1.45
+        )
+        highlight.setColorAt(0.0, QColor(255, 255, 255, int(82 + 28 * hover)))
+        highlight.setColorAt(0.40, QColor(255, 255, 255, 0))
+        highlight.setColorAt(1.0, QColor(0, 0, 0, 52))
+        painter.setBrush(highlight)
+        painter.drawEllipse(QPointF(cx, cy), radius, radius)
 
+        # Тонкая светлая рамка и внутренний контур.
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(QColor(255, 255, 255, int(42 + 34 * hover)), 1.3))
+        painter.drawEllipse(QPointF(cx, cy), radius - 1.0, radius - 1.0)
+        painter.setPen(QPen(QColor(255, 255, 255, int(22 + 18 * hover)), 1.0))
+        painter.drawEllipse(QPointF(cx, cy), radius - 6.5, radius - 6.5)
+
+        # 5) Подпись -------------------------------------------------------------
         font = QFont("Segoe UI", 13, QFont.DemiBold)
         font.setLetterSpacing(QFont.AbsoluteSpacing, 1.0)
         painter.setFont(font)
-        painter.setPen(QColor("#FFFFFF"))
         text = "ВЫКЛЮЧИТЬ" if self._running else "ВКЛЮЧИТЬ"
-        painter.drawText(
-            QRectF(cx - radius, cy - radius, radius * 2, radius * 2),
-            Qt.AlignCenter,
-            text,
-        )
+        text_rect = QRectF(cx - radius, cy - radius, radius * 2.0, radius * 2.0)
+        painter.setPen(QColor(0, 0, 0, 105))
+        painter.drawText(text_rect.translated(0.0, 1.3), Qt.AlignCenter, text)
+        painter.setPen(QColor("#FFFFFF"))
+        painter.drawText(text_rect, Qt.AlignCenter, text)
+
+        painter.restore()
         painter.end()
 
     def sizeHint(self) -> QSize:
         return QSize(200, 200)
+
+
+# Совместимое имя для старых импортов.
+GlowButton = PowerButton
 
 
 class SegmentedControl(QFrame):

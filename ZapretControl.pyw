@@ -3,7 +3,8 @@
 
 Работает как из исходников (pythonw ZapretControl.pyw), так и из собранного .exe (PyInstaller).
 Запрашивает права администратора (UAC), задаёт AppUserModelID (иконка в панели задач)
-и запускает интерфейс. С флагом --minimized стартует сразу в системном трее.
+и запускает интерфейс. С флагом --minimized стартует сразу в системном трее,
+с флагом --autostart через 3 секунды запускает Автонастройку и службу zapret.
 """
 
 import ctypes
@@ -31,15 +32,20 @@ def is_admin() -> bool:
 
 def elevate() -> bool:
     """Перезапустить себя с правами администратора (запрос UAC)."""
-    minimized = "--minimized" in sys.argv
+    flags = []
+    if "--minimized" in sys.argv:
+        flags.append("--minimized")
+    if "--autostart" in sys.argv:
+        flags.append("--autostart")
+    suffix = " ".join(flags)
     try:
         if FROZEN:
             exe = sys.executable
-            params = "--minimized" if minimized else ""
+            params = suffix
             workdir = os.path.dirname(exe)
         else:
             exe = sys.executable
-            params = f'"{os.path.abspath(__file__)}"' + (" --minimized" if minimized else "")
+            params = f'"{os.path.abspath(__file__)}"' + (f" {suffix}" if suffix else "")
             workdir = APP_DIR
         result = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params, workdir, 1)
         return int(result) > 32
@@ -56,6 +62,7 @@ def main() -> int:
         sys.path.insert(0, APP_DIR)
 
     start_minimized = "--minimized" in sys.argv
+    start_autostart = "--autostart" in sys.argv
 
     import config
 
@@ -92,11 +99,12 @@ def main() -> int:
         dialog.exec()
         return 0
 
-    window = MainWindow(start_minimized=start_minimized)
+    window = MainWindow(start_minimized=start_minimized, start_autostart=start_autostart)
     window.center_on_screen()
     logger_mod.log_event(
         "Приложение запущено"
         + (" (в трее, --minimized)" if start_minimized else "")
+        + (" (автозапуск Windows, --autostart)" if start_autostart else "")
         + (" [exe]" if FROZEN else ""),
         "info",
     )

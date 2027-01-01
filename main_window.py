@@ -2,14 +2,15 @@
 """Главное окно Zapret Control: единое окно 880x640 с левой боковой панелью.
 
 Страницы (QStackedWidget): Главная, Диагностика и Логи, Списки и Фильтры,
-Пресеты, ИИ-Агент, Визуал и Система.
-Сворачивание в трей, автозапуск, два канала обновлений (движок zapret и оболочка .exe).
+Пресеты, Визуал и Система, Telegram.
+Сворачивание в трей, автозапуск с Автонастройкой, два канала обновлений
+(движок zapret и оболочка .exe).
 """
 
 import os
 
 from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QSettings, QSize, QThread, QTimer, Qt, Signal
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -35,7 +36,7 @@ import updater
 import visuals
 from logger import log_event
 from visuals import NeonPanel
-from widgets import GlowButton, TitleBar
+from widgets import PowerButton, TitleBar
 from window_identity import apply_taskbar_identity
 
 
@@ -65,11 +66,11 @@ class MainWindow(QWidget):
         ("Диагностика и Логи", "diag"),
         ("Списки и Фильтры", "lists"),
         ("Пресеты", "presets"),
-        ("ИИ-Агент", "ai"),
         ("Визуал и Система", "visual"),
+        ("Telegram", "telegram"),
     ]
 
-    def __init__(self, start_minimized: bool = False):
+    def __init__(self, start_minimized: bool = False, start_autostart: bool = False):
         super().__init__()
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
@@ -92,6 +93,7 @@ class MainWindow(QWidget):
         self._workers = []
         self._message_token = 0
         self._allow_close = False
+        self._start_autostart = bool(start_autostart)
         self._tray_notified = False
         self._tray = None
         self._tray_menu = None
@@ -115,6 +117,9 @@ class MainWindow(QWidget):
         QTimer.singleShot(200, self._poll_status)
         QTimer.singleShot(600, self._check_updates_async)
         QTimer.singleShot(1200, self._ensure_engine_async)
+        if self._start_autostart:
+            # Даём сетевой карте подняться после входа в Windows.
+            QTimer.singleShot(3000, self._start_autostart_autotune)
 
         # Иконка в панели задач: окно объявляет свой AppUserModelID и RelaunchIconResource.
         apply_taskbar_identity(int(self.winId()))
@@ -161,7 +166,7 @@ class MainWindow(QWidget):
         brand_text.setSpacing(0)
         brand_title = QLabel(config.APP_NAME)
         brand_title.setObjectName("sideTitle")
-        brand_version = QLabel(f"v{self._local_version}")
+        brand_version = QLabel(f"v{config.SHELL_VERSION}")
         brand_version.setObjectName("sideVersion")
         brand_text.addWidget(brand_title)
         brand_text.addWidget(brand_version)
@@ -210,10 +215,10 @@ class MainWindow(QWidget):
         root_layout.addLayout(right, 1)
 
         # Страницы
-        from ai_page import AiPage
         from diagnostics_page import DiagnosticsPage
         from lists_page import ListsPage
         from presets_page import PresetsPage
+        from telegram_page import TelegramPage
         from visual_page import VisualPage
 
         self.home_page = self._build_home_page()
@@ -222,17 +227,17 @@ class MainWindow(QWidget):
         self.lists_page.settings_applied.connect(self._poll_status)
         self.presets_page = PresetsPage()
         self.presets_page.settings_applied.connect(self._poll_status)
-        self.ai_page = AiPage(self._visual)
         self.visual_page = VisualPage(self._visual)
         self.visual_page.visual_changed.connect(self._on_visual_changed)
         self.visual_page.restart_requested.connect(self._real_quit)
+        self.telegram_page = TelegramPage()
 
         self.stack.addWidget(self.home_page)
         self.stack.addWidget(self.diagnostics_page)
         self.stack.addWidget(self.lists_page)
         self.stack.addWidget(self.presets_page)
-        self.stack.addWidget(self.ai_page)
         self.stack.addWidget(self.visual_page)
+        self.stack.addWidget(self.telegram_page)
 
         self._nav_buttons[0].setChecked(True)
         self.stack.setCurrentIndex(0)
@@ -247,7 +252,7 @@ class MainWindow(QWidget):
 
         content.addStretch(1)
 
-        self.power_btn = GlowButton()
+        self.power_btn = PowerButton()
         self.power_btn.set_theme(visuals.theme_colors(self._theme_id, self._accent))
         self.power_btn.clicked.connect(self._on_toggle)
         content.addWidget(self.power_btn, 0, Qt.AlignHCenter)
@@ -286,10 +291,10 @@ class MainWindow(QWidget):
         self.profile_combo.currentTextChanged.connect(self._on_profile_changed)
         card_layout.addWidget(self.profile_combo)
 
-        self.test_btn = QPushButton("Автотест профилей")
+        self.test_btn = QPushButton("Автонастройка")
         self.test_btn.setObjectName("secondary")
         self.test_btn.setCursor(Qt.PointingHandCursor)
-        self.test_btn.setToolTip("Запустить диагностику и автоматически применить лучший профиль")
+        self.test_btn.setToolTip("Автоматически подобрать и применить лучший профиль")
         self.test_btn.clicked.connect(self._on_autotest)
         card_layout.addWidget(self.test_btn)
 
@@ -309,6 +314,8 @@ class MainWindow(QWidget):
             self.lists_page.refresh()
         elif index == 3:
             self.presets_page.refresh()
+        elif index == 5:
+            self.telegram_page.refresh_local_ip()
 
     def center_on_screen(self) -> None:
         screen = QApplication.primaryScreen()
@@ -565,11 +572,19 @@ class MainWindow(QWidget):
         if self._running and not self._busy and self._active_profile and name != self._active_profile:
             self._show_message("Профиль применится при следующем включении службы")
 
+    def _start_autostart_autotune(self) -> None:
+        """Запуск с --autostart: через 3 секунды выполнить Автонастройку в фоне."""
+        if self._busy:
+            QTimer.singleShot(3000, self._start_autostart_autotune)
+            return
+        log_event("Автозапуск с Windows: старт Автонастройки", "info")
+        self._on_autotest()
+
     def _on_autotest(self) -> None:
         if self._busy:
             return
-        log_event("Автотест профилей запущен", "info")
-        self._set_busy(True, "Автотест профилей…", "Подготовка автотеста профилей…")
+        log_event("Автонастройка запущена", "info")
+        self._set_busy(True, "Автонастройка…", "Подготовка автонастройки профилей…")
         worker = Worker(lambda progress: autotest.run_autotest(progress), self)
         worker.progress.connect(self._on_autotest_progress)
         worker.succeeded.connect(self._on_autotest_success)
@@ -581,19 +596,17 @@ class MainWindow(QWidget):
         if not message:
             return
         self._show_message(message)
-        short = message if len(message) <= 72 else message[:69].rstrip() + "…"
-        if message.startswith("Тестирование:"):
-            self.status_label.setText(short)
-        elif any(
+        short = message if len(message) <= 64 else message[:61].rstrip() + "…"
+        if message.startswith("Тестирование:") or any(
             key in message
             for key in ("Остановка службы", "Запуск", "Встроенный", "Лучший профиль", "Профиль ")
         ):
-            self.status_label.setText(short)
+            self.status_label.setText(f"Автонастройка: {short}")
 
     def _on_autotest_failed(self, message: str) -> None:
         self._set_busy(False)
-        self._show_message(f"Автотест не удался: {message}", error=True)
-        log_event(f"Автотест не удался: {message}", "error")
+        self._notify(f"Автонастройка не удалась: {message}", error=True)
+        log_event(f"Автонастройка не удалась: {message}", "error")
         self._poll_status()
 
     def _on_autotest_success(self, result) -> None:
@@ -611,10 +624,10 @@ class MainWindow(QWidget):
         ok = result.get("scores", {}).get(profile)
         detail = f" · {ok} OK" if ok is not None else ""
         source = " (встроенный тестер)" if result.get("fallback") else ""
-        text = f"Лучший профиль: {profile}{detail}{source}"
+        text = f"Автонастройка: лучший профиль {profile}{detail}{source}"
         self._apply_state(True, initial=True)
         self._notify(text)
-        log_event(f"Автотест завершён: лучший профиль {profile}{detail}{source}", "ok")
+        log_event(f"Автонастройка завершена: лучший профиль {profile}{detail}{source}", "ok")
         self._poll_status()
 
     # --------------------------------------------------- два канала обновлений ---
@@ -778,7 +791,6 @@ class MainWindow(QWidget):
         self.power_btn.set_theme(visuals.theme_colors(self._theme_id, self._accent))
         self._apply_app_theme()
         self.diagnostics_page.set_theme(self._theme_id, self._animated, self._accent)
-        self.ai_page.set_visual(self._theme_id, self._accent)
         self.presets_page.update_accent(
             visuals.theme_colors(self._theme_id, self._accent)["accent"]
         )
@@ -787,10 +799,16 @@ class MainWindow(QWidget):
     def _quit(self) -> None:
         self.close()
 
+    def _stop_telegram(self) -> None:
+        """Остановить локальный прокси tglock-cli при выходе из приложения."""
+        if hasattr(self, "telegram_page"):
+            self.telegram_page.manager.stop()
+
     def _real_quit(self) -> None:
         """Полный выход из программы (только пункт меню трея «Полный выход»)."""
         self._allow_close = True
         self._poll_timer.stop()
+        self._stop_telegram()
         if self._tray is not None:
             self._tray.hide()
         log_event("Полный выход из приложения", "info")
@@ -798,9 +816,11 @@ class MainWindow(QWidget):
 
     def closeEvent(self, event):
         if self._allow_close:
+            self._stop_telegram()
             event.accept()
             return
         if self._tray is None:
+            self._stop_telegram()
             event.accept()
             QApplication.quit()
             return

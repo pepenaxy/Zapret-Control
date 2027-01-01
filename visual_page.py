@@ -377,8 +377,8 @@ class VisualPage(QWidget):
         self._autostart_enabled = enabled
         self.autostart_seg.set_value("on" if enabled else "off", emit=False)
         if enabled:
-            mode = "свернутым в трей" if self._data.get("minimized", True) else "с обычным окном"
-            msg = f"Автозапуск с Windows включён (задача {autostart.TASK_NAME}, {mode})"
+            mode = "свернутым в трей (--minimized)" if self._data.get("minimized", True) else "с обычным окном"
+            msg = f"Автозапуск с Windows включён (задача {autostart.TASK_NAME}, {mode}, --autostart: Автонастройка при старте)"
             log_event(msg, "ok")
         else:
             msg = "Автозапуск с Windows выключен"
@@ -409,7 +409,9 @@ class VisualPage(QWidget):
 
     def _after_minimized(self, minimized: bool) -> None:
         msg = "Режим автозапуска обновлён: " + (
-            "свернутым в трей (--minimized)" if minimized else "с обычным окном"
+            "свернутым в трей (--minimized) с Автонастройкой при старте"
+            if minimized
+            else "с обычным окном и Автонастройкой при старте"
         )
         log_event(msg, "info")
         self._show_message(msg)

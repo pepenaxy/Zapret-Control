@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Автотест профилей Zapret Control.
+"""Автонастройка профилей Zapret Control.
 
 Основной путь: скрытый запуск utils\\test zapret.ps1 с автоответами на Read-Host.
 Если скрипт не сформировал свежий отчёт, запускается встроенный Python-фоллбэк:
@@ -35,7 +35,7 @@ HTTPS_TARGETS = (
     ("Google", "https://www.google.com"),
 )
 _HTTPS_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ZapretControl/2.0",
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ZapretControl/2.1",
 }
 
 _ANALYTICS_RE = re.compile(
@@ -418,7 +418,7 @@ def run_builtin_test(progress=None, startup_wait: float = BUILTIN_STARTUP_WAIT,
 def run_autotest(progress=None, timeout: int = DEFAULT_TIMEOUT) -> dict:
     """Остановка службы -> test zapret.ps1 -> (при сбое) встроенный тестер -> применение."""
     emit = _make_emitter(progress)
-    emit("Автотест профилей: подготовка…", "info")
+    emit("Автонастройка: подготовка…", "info")
     emit("Остановка службы zapret перед тестированием…", "service")
 
     try:

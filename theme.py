@@ -344,7 +344,7 @@ QPushButton#iconBtn:hover {{
     background: {rgba(accent, 62)};
     border-color: {rgba(accent, 200)};
 }}
-QComboBox#profileCombo, QComboBox#fontCombo, QComboBox#aiCombo {{
+QComboBox#profileCombo, QComboBox#fontCombo {{
     background: rgba(15, 17, 24, 205);
     border: 1px solid {card_border_soft};
     border-radius: 10px;
@@ -352,13 +352,13 @@ QComboBox#profileCombo, QComboBox#fontCombo, QComboBox#aiCombo {{
     font-size: {fs(13)}px;
     color: {tcol};
 }}
-QComboBox#profileCombo:hover, QComboBox#fontCombo:hover, QComboBox#aiCombo:hover {{
+QComboBox#profileCombo:hover, QComboBox#fontCombo:hover {{
     border-color: {rgba(accent, 150)};
 }}
-QComboBox#profileCombo:disabled, QComboBox#fontCombo:disabled, QComboBox#aiCombo:disabled {{
+QComboBox#profileCombo:disabled, QComboBox#fontCombo:disabled {{
     color: #5A6070;
 }}
-QComboBox#profileCombo::drop-down, QComboBox#fontCombo::drop-down, QComboBox#aiCombo::drop-down {{
+QComboBox#profileCombo::drop-down, QComboBox#fontCombo::drop-down {{
     border: none;
     width: 26px;
 }}
@@ -378,8 +378,26 @@ QLineEdit#field:focus {{
     border-color: {rgba(accent, 160)};
 }}
 QLineEdit#field:disabled {{
-    color: #5A6070;
-}}
+      color: #5A6070;
+  }}
+  QSpinBox#portSpin {{
+      background: rgba(15, 17, 24, 205);
+      border: 1px solid {card_border_soft};
+      border-radius: 10px;
+      padding: 6px 8px;
+      font-size: {fs(13)}px;
+      color: {tcol};
+      selection-background-color: {rgba(accent, 90)};
+  }}
+  QSpinBox#portSpin:hover {{
+      border-color: rgba(255, 255, 255, 46);
+  }}
+  QSpinBox#portSpin:focus {{
+      border-color: {rgba(accent, 160)};
+  }}
+  QSpinBox#portSpin:disabled {{
+      color: #5A6070;
+  }}
 QComboBox QAbstractItemView {{
     background: {CARD};
     border: 1px solid {BORDER};
@@ -410,19 +428,6 @@ QPlainTextEdit#logView {{
     font-size: {fs(12)}px;
     padding: 8px;
     selection-background-color: {rgba(accent, 90)};
-}}
-QTextBrowser#chatView, QPlainTextEdit#chatView {{
-    background: rgba(8, 10, 15, 235);
-    border: 1px solid {white_border(23)};
-    border-radius: 10px;
-    color: {tcol};
-    font-size: {fs(13)}px;
-    padding: 8px;
-    selection-background-color: {rgba(accent, 90)};
-}}
-QFrame#chatBox {{
-    background: transparent;
-    border: none;
 }}
 QLabel#presetDomains {{
     font-family: Consolas, "Cascadia Mono", monospace;

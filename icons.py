@@ -86,24 +86,6 @@ def _presets(p):
     _polyline(p, [(3.2, 16.6), (12.0, 21.2), (20.8, 16.6)])
 
 
-def _ai(p):
-    path = QPainterPath()
-    path.addRoundedRect(QRectF(3.4, 4.6, 17.2, 12.6), 4.0, 4.0)
-    p.drawPath(path)
-    _polyline(p, [(8.2, 17.2), (7.6, 20.8), (11.2, 17.2)])
-    star = QPainterPath()
-    star.moveTo(QPointF(12.0, 7.8))
-    star.lineTo(QPointF(12.8, 9.9))
-    star.lineTo(QPointF(14.9, 10.7))
-    star.lineTo(QPointF(12.8, 11.5))
-    star.lineTo(QPointF(12.0, 13.6))
-    star.lineTo(QPointF(11.2, 11.5))
-    star.lineTo(QPointF(9.1, 10.7))
-    star.lineTo(QPointF(11.2, 9.9))
-    star.closeSubpath()
-    p.drawPath(star)
-
-
 def _visual(p):
     for y, dot in ((6.6, 9.0), (12.0, 15.0), (17.4, 10.6)):
         _line(p, 3.6, y, 20.4, y)
@@ -176,12 +158,17 @@ def _send(p):
     _line(p, 20.8, 3.4, 9.4, 12.8)
 
 
+def _telegram(p):
+    _polyline(p, [(3.6, 12.0), (20.4, 4.8), (15.6, 20.4), (10.8, 14.4), (20.4, 4.8)])
+    _line(p, 10.8, 14.4, 10.8, 20.4)
+    _line(p, 10.8, 14.4, 15.6, 12.0)
+
+
 _DRAWERS = {
     "home": _home,
     "diag": _diag,
     "lists": _lists,
     "presets": _presets,
-    "ai": _ai,
     "visual": _visual,
     "book": _book,
     "refresh": _refresh,
@@ -190,6 +177,7 @@ _DRAWERS = {
     "close": _close,
     "download": _download,
     "send": _send,
+    "telegram": _telegram,
 }
 
 
