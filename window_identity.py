@@ -62,7 +62,7 @@ def _guid(text: str) -> _GUID:
 def _relaunch_command() -> str:
     if getattr(sys, "frozen", False):
         return f'"{sys.executable}"'
-    script = os.path.join(config.APP_DIR, "ZapretControl.pyw")
+    script = os.path.join(config.APP_DIR, "Apex.pyw")
     return f'"{sys.executable}" "{script}"'
 
 

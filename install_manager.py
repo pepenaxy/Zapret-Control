@@ -673,7 +673,7 @@ def relocate_installation(new_dir: str, old_dir: str = None, progress=None) -> d
     emit("Запуск программы из новой папки…")
     launched = launch_installed(new_dir)
     if not launched:
-        script = os.path.join(new_dir, "ZapretControl.pyw")
+        script = os.path.join(new_dir, "Apex.pyw")
         if os.path.isfile(script):
             exe = shutil.which("pythonw") or shutil.which("python") or sys.executable
             subprocess.Popen([exe, script], cwd=new_dir, close_fds=True)

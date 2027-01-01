@@ -1,8 +1,10 @@
 # -*- coding: utf-8 -*-
 """«Умный hosts»: управляемый блок записей для превью/медиа YouTube в hosts Windows.
 
-Записи помещаются между маркерами # BEGIN ZAPRET CONTROL и # END ZAPRET CONTROL.
+Записи помещаются между маркерами # BEGIN APEX и # END APEX.
 Перед первым изменением создаётся резервная копия hosts.bak.
+Блоки прежнего имени (# BEGIN ZAPRET CONTROL … # END ZAPRET CONTROL) при
+первом же включении/выключении заменяются новыми маркерами Apex.
 """
 
 import os
@@ -11,8 +13,12 @@ import socket
 
 HOSTS_PATH = r"C:\Windows\System32\drivers\etc\hosts"
 BACKUP_PATH = HOSTS_PATH + ".bak"
-BEGIN_MARK = "# BEGIN ZAPRET CONTROL"
-END_MARK = "# END ZAPRET CONTROL"
+BEGIN_MARK = "# BEGIN APEX"
+END_MARK = "# END APEX"
+LEGACY_BEGIN_MARKS = ("# BEGIN ZAPRET CONTROL",)
+LEGACY_END_MARKS = ("# END ZAPRET CONTROL",)
+ALL_BEGIN_MARKS = (BEGIN_MARK,) + LEGACY_BEGIN_MARKS
+ALL_END_MARKS = (END_MARK,) + LEGACY_END_MARKS
 HOSTS_DOMAINS = ("yt3.ggpht.com", "i.ytimg.com")
 FALLBACK_IP = "142.250.74.78"
 
@@ -50,10 +56,10 @@ def _remove_block(text: str) -> str:
     inside = False
     for line in lines:
         stripped = line.strip()
-        if stripped == BEGIN_MARK:
+        if stripped in ALL_BEGIN_MARKS:
             inside = True
             continue
-        if stripped == END_MARK:
+        if stripped in ALL_END_MARKS:
             inside = False
             continue
         if not inside:
@@ -66,7 +72,9 @@ def is_enabled() -> bool:
         text = _read_hosts()
     except OSError:
         return False
-    return BEGIN_MARK in text and END_MARK in text
+    has_begin = any(mark in text for mark in ALL_BEGIN_MARKS)
+    has_end = any(mark in text for mark in ALL_END_MARKS)
+    return has_begin and has_end
 
 
 def enable() -> str:
@@ -96,7 +104,7 @@ def disable() -> None:
         original = _read_hosts()
     except OSError as exc:
         raise HostsError(f"Не удалось прочитать hosts: {exc}") from exc
-    if BEGIN_MARK not in original and END_MARK not in original:
+    if not any(mark in original for mark in ALL_BEGIN_MARKS + ALL_END_MARKS):
         return
     result = _remove_block(original)
     # Если после удаления блока файл совпадает с бэкапом (кроме хвостовых переводов

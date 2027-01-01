@@ -27,7 +27,7 @@ python -m PyInstaller --noconfirm --clean ^
     --icon=assets/app_icon.ico ^
     --add-data "app_icon.ico;." ^
     --add-data "assets;assets" ^
-    ZapretControl.pyw
+    Apex.pyw
 
 if errorlevel 1 (
     echo.
@@ -39,7 +39,7 @@ if errorlevel 1 (
 echo.
 echo Готово: %~dp0dist\Apex.exe
 
-set "TARGET_EXE=D:\ZapretControl\Apex.exe"
+set "TARGET_EXE=D:\Apex\Apex.exe"
 set "BUSY="
 sc query zapret >nul 2>&1
 if not errorlevel 1 (
@@ -50,9 +50,9 @@ tasklist /FI "IMAGENAME eq Apex.exe" /NH 2>nul | find /I "Apex.exe" >nul
 if not errorlevel 1 set "BUSY=1"
 
 if defined BUSY (
-    echo [ИНФО] Служба zapret или Apex.exe запущены - копирование в D:\ZapretControl пропущено.
+    echo [ИНФО] Служба zapret или Apex.exe запущены - копирование в D:\Apex пропущено.
 ) else (
-    if not exist "D:\ZapretControl" mkdir "D:\ZapretControl"
+    if not exist "D:\Apex" mkdir "D:\Apex"
     copy /Y "dist\Apex.exe" "%TARGET_EXE%" >nul
     if errorlevel 1 (
         echo [ПРЕДУПРЕЖДЕНИЕ] Не удалось скопировать Apex.exe в %TARGET_EXE%.

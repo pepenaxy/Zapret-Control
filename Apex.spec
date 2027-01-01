@@ -2,7 +2,7 @@
 
 
 a = Analysis(
-    ['ZapretControl.pyw'],
+    ['Apex.pyw'],
     pathex=[],
     binaries=[],
     datas=[('app_icon.ico', '.'), ('assets', 'assets')],

@@ -52,7 +52,7 @@ def task_command(minimized: bool = True) -> str:
     """Команда запуска для задачи планировщика.
 
     В собранном виде (Apex.exe) запускается сам исполняемый файл, из исходников —
-    pythonw.exe со скриптом ZapretControl.pyw. Всегда передаёт --autostart
+    pythonw.exe со скриптом Apex.pyw. Всегда передаёт --autostart
     (умный старт с Автонастройкой) и дополнительно --minimized, если включено
     сворачивание окна в системный трей.
     """
@@ -64,7 +64,7 @@ def task_command(minimized: bool = True) -> str:
         candidate = exe[: -len("python.exe")] + "pythonw.exe"
         if os.path.isfile(candidate):
             exe = candidate
-    script = os.path.join(config.APP_DIR, "ZapretControl.pyw")
+    script = os.path.join(config.APP_DIR, "Apex.pyw")
     return f'"{exe}" "{script}" {flags}'
 
 

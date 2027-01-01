@@ -76,7 +76,7 @@ CENSOR_SPRITE = os.path.join(ASSET_DIR, "censor_girl.png")
 
 CONFIG_JSON = os.path.join(BASE_DIR, "config.json")
 GUARD_HISTORY_FILE = os.path.join(BASE_DIR, "guard_history.json")
-LOG_FILE = os.path.join(BASE_DIR, "zapret_control.log")
+LOG_FILE = os.path.join(BASE_DIR, "apex.log")
 TGLOCK_SECRET = os.path.join(BASE_DIR, "tools", "tglock.secret")
 
 BIN_DIR = os.path.join(ROOT_DIR, "bin")

@@ -117,7 +117,7 @@ class MainWindow(QWidget):
         if os.path.isfile(config.ICON_PATH):
             self.setWindowIcon(QIcon(config.ICON_PATH))
 
-        self._settings = QSettings("MultiTool", "ZapretControl")
+        self._settings = QSettings("Apex", "Apex")
         self._migrate_old_settings()
         self._local_version = config.read_local_version()
         self._profiles = config.find_profiles()
@@ -230,12 +230,15 @@ class MainWindow(QWidget):
             self._app_event_filter_installed = True
 
     def _migrate_old_settings(self) -> None:
+        """Перенести выбранный профиль из настроек прежних имён оболочки."""
         if self._settings.value("profile", ""):
             return
-        old = QSettings("MultiTool", "ServiceControl")
-        old_profile = str(old.value("profile", "") or "")
-        if old_profile:
-            self._settings.setValue("profile", old_profile)
+        for org, app in (("MultiTool", "ZapretControl"), ("MultiTool", "ServiceControl")):
+            old = QSettings(org, app)
+            old_profile = str(old.value("profile", "") or "")
+            if old_profile:
+                self._settings.setValue("profile", old_profile)
+                return
 
     # ------------------------------------------------------------------ UI ---
     def _build_ui(self) -> None:

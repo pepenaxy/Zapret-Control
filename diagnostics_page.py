@@ -605,7 +605,7 @@ class DiagnosticsPage(QWidget):
         hosts_layout.addLayout(hosts_head)
 
         hosts_hint = QLabel(
-            "Записи yt3.ggpht.com и i.ytimg.com в hosts (блок # BEGIN ZAPRET CONTROL, бэкап hosts.bak)"
+            "Записи yt3.ggpht.com и i.ytimg.com в hosts (блок # BEGIN APEX, бэкап hosts.bak)"
         )
         hosts_hint.setObjectName("hintText")
         hosts_hint.setWordWrap(True)
