@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Zapret Control — точка входа.
+"""Apex — точка входа (графическая оболочка для службы zapret).
 
-Работает как из исходников (pythonw ZapretControl.pyw), так и из собранного .exe (PyInstaller).
+Работает как из исходников (pythonw ZapretControl.pyw), так и из собранного Apex.exe (PyInstaller).
 Запрашивает права администратора (UAC), задаёт AppUserModelID (иконка в панели задач)
 и запускает интерфейс. С флагом --minimized стартует сразу в системном трее,
 с флагом --autostart через 3 секунды запускает Автонастройку и службу zapret.
@@ -13,9 +13,9 @@ import sys
 
 # САМАЯ ПЕРВАЯ выполняемая строка: AppUserModelID задаётся до импорта PySide6
 # и до создания QApplication, чтобы Windows группировала окно с ярлыком
-# "Zapret Control" и брала иконку из него, а не из pythonw.exe.
+# "Apex" и брала иконку из него, а не из pythonw.exe.
 try:
-    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("hussein.zapret.control.v1")
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("hussein.apex.v1")
 except Exception:  # noqa: BLE001
     pass
 
@@ -94,7 +94,7 @@ def main() -> int:
     if FROZEN and config.requires_installer():
         from installer_dialog import InstallerDialog
 
-        logger_mod.log_event("Запуск окна установщика Zapret Control", "info")
+        logger_mod.log_event("Запуск окна установщика Apex", "info")
         dialog = InstallerDialog(settings)
         dialog.exec()
         return 0

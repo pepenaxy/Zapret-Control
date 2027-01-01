@@ -48,13 +48,15 @@ class TitleBar(QWidget):
     """Перетаскиваемый заголовок окна с кнопками свернуть/закрыть (без лишних иконок)."""
 
     minimize_clicked = Signal()
+    maximize_clicked = Signal()
+    double_clicked = Signal()
     close_clicked = Signal()
     gear_clicked = Signal()
     diag_clicked = Signal()
     update_clicked = Signal()
 
     def __init__(self, title: str, version: str = "", with_gear: bool = False,
-                 with_diag: bool = False, parent=None):
+                 with_diag: bool = False, with_maximize: bool = False, parent=None):
         super().__init__(parent)
         self.setFixedHeight(46)
         self._drag_offset = None
@@ -100,6 +102,8 @@ class TitleBar(QWidget):
         # только одна шестерёнка ⚙ в правой части HUD-плашки.
         self.gear_btn = None
 
+        self.max_btn = None
+
         self.min_btn = QPushButton()
         self.min_btn.setObjectName("titleBtn")
         self.min_btn.setIcon(icons.icon("minimize", "#C9CEDB", 18))
@@ -111,10 +115,22 @@ class TitleBar(QWidget):
         self.min_btn.clicked.connect(self.minimize_clicked.emit)
         layout.addWidget(self.min_btn)
 
+        if with_maximize:
+            self.max_btn = QPushButton()
+            self.max_btn.setObjectName("titleBtn")
+            self.max_btn.setIcon(icons.icon("maximize", "#C9CEDB", 18))
+            self.max_btn.setIconSize(QSize(18, 18))
+            self.max_btn.setFixedSize(30, 30)
+            self.max_btn.setCursor(Qt.PointingHandCursor)
+            self.max_btn.setToolTip("Развернуть")
+            self.max_btn.setFocusPolicy(Qt.NoFocus)
+            self.max_btn.clicked.connect(self.maximize_clicked.emit)
+            layout.addWidget(self.max_btn)
+
         self.close_btn = QPushButton()
         self.close_btn.setObjectName("closeBtn")
-        self.close_btn.setIcon(icons.icon("close", "#C9CEDB", 17))
-        self.close_btn.setIconSize(QSize(17, 17))
+        self.close_btn.setIcon(icons.icon("close", "#C9CEDB", 18))
+        self.close_btn.setIconSize(QSize(18, 18))
         self.close_btn.setFixedSize(30, 30)
         self.close_btn.setCursor(Qt.PointingHandCursor)
         self.close_btn.setToolTip("Закрыть")
@@ -132,7 +148,11 @@ class TitleBar(QWidget):
 
     def mouseMoveEvent(self, event):
         if self._drag_offset is not None and event.buttons() & Qt.LeftButton:
-            self.window().move(event.globalPosition().toPoint() - self._drag_offset)
+            win = self.window()
+            if win.isMaximized() or win.isFullScreen() or getattr(win, "_custom_maximized", False):
+                event.accept()
+                return
+            win.move(event.globalPosition().toPoint() - self._drag_offset)
             event.accept()
         else:
             super().mouseMoveEvent(event)
@@ -140,6 +160,19 @@ class TitleBar(QWidget):
     def mouseReleaseEvent(self, event):
         self._drag_offset = None
         super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.double_clicked.emit()
+            event.accept()
+        else:
+            super().mouseDoubleClickEvent(event)
+
+    def set_maximized(self, maximized: bool) -> None:
+        if self.max_btn is None:
+            return
+        self.max_btn.setIcon(icons.icon("restore" if maximized else "maximize", "#C9CEDB", 18))
+        self.max_btn.setToolTip("Восстановить" if maximized else "Развернуть")
 
     def show_update(self, version: str) -> None:
         self.update_btn.setIcon(icons.icon("download", "#FFFFFF", 14))
@@ -812,29 +845,65 @@ class ToggleSwitch(QWidget):
         painter.end()
 
 class AutostartSwitch(QWidget):
-    """Цельный компактный переключатель «Автозапуск: ДА / НЕТ».
+    """Тумблер «Автозапуск» с надписями ВКЛ/ВЫКЛ прямо внутри ползунка.
 
-    Один стеклянный пилл без лишних коробок: слева подпись, справа два
-    сегмента ДА / НЕТ; активный сегмент подсвечивается цветом состояния
-    (зелёный для ДА, кораллово-красный для НЕТ).
+    Слева — подпись «Автозапуск», справа — овальный трек с бегунком.
+    Во включённом состоянии трек зелёный, бегунок справа, а в свободной
+    левой части трека горит «ВКЛ»; в выключенном — бегунок слева и
+    «ВЫКЛ» в правой части трека. Ширина подписи считается по метрикам
+    шрифта, поэтому текст никогда не наезжает на переключатель.
     """
 
     toggled = Signal(bool)
 
-    OFF_COLOR = QColor("#F87171")
-    ON_COLOR = QColor("#10B981")
+    TRACK_W = 66
+    TRACK_H = 24
+    KNOB = 18
+    PAD = 3
+    CAPTION = "Автозапуск"
 
     def __init__(self, checked: bool = False, parent=None):
         super().__init__(parent)
-        self.setFixedSize(170, 28)
+        self._checked = bool(checked)
+        self._accent = QColor(theme.DEFAULT_ACCENT)
+        self._caption_font = QFont("Segoe UI", 8, QFont.DemiBold)
+        self._track_font = QFont("Segoe UI", 7, QFont.ExtraBold)
+        self._hover = False
+        self._knob_pos = 1.0 if self._checked else 0.0
+
+        self.setFixedHeight(28)
+        self._fit_width()
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.setFocusPolicy(Qt.NoFocus)
         self.setCursor(Qt.PointingHandCursor)
         self.setAttribute(Qt.WA_Hover, True)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self._checked = bool(checked)
-        self._hover_seg = ""
-        self._accent = QColor(theme.DEFAULT_ACCENT)
+
+        self._anim = QPropertyAnimation(self, b"knobPos", self)
+        self._anim.setDuration(150)
+        self._anim.setEasingCurve(QEasingCurve.InOutCubic)
+
+    # --- размеры и геометрия --------------------------------------------------
+    def _caption_width(self) -> int:
+        return QFontMetrics(self._caption_font).horizontalAdvance(self.CAPTION)
+
+    def _fit_width(self) -> None:
+        width = 2 + self._caption_width() + 8 + self.TRACK_W + 2
+        self.setFixedSize(width, 28)
+
+    def _track_rect(self) -> QRectF:
+        return QRectF(self.width() - 2 - self.TRACK_W, (self.height() - self.TRACK_H) / 2.0,
+                      float(self.TRACK_W), float(self.TRACK_H))
+
+    # --- анимация бегунка -----------------------------------------------------
+    def _get_knob_pos(self) -> float:
+        return self._knob_pos
+
+    def _set_knob_pos(self, value: float) -> None:
+        self._knob_pos = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    knobPos = Property(float, _get_knob_pos, _set_knob_pos)
 
     def set_accent(self, color_hex: str) -> None:
         color = QColor(color_hex or "")
@@ -849,113 +918,109 @@ class AutostartSwitch(QWidget):
         checked = bool(checked)
         changed = checked != self._checked
         self._checked = checked
+        target = 1.0 if checked else 0.0
+        if self.isVisible() and changed:
+            self._anim.stop()
+            self._anim.setStartValue(self._knob_pos)
+            self._anim.setEndValue(target)
+            self._anim.start()
+        else:
+            self._knob_pos = target
         self.update()
         if emit and changed:
             self.toggled.emit(checked)
 
-    def _segments(self):
-        # Координаты сегментов ДА / НЕТ внутри пилла (справа).
-        seg_w = 34.0
-        gap = 4.0
-        margin = 4.0
-        x_no = self.width() - margin - seg_w
-        x_yes = x_no - gap - seg_w
-        return QRectF(x_no, margin, seg_w, self.height() - margin * 2), QRectF(x_yes, margin, seg_w, self.height() - margin * 2)
-
-    def _segment_at(self, pos) -> str:
-        rect_no, rect_yes = self._segments()
-        if rect_yes.contains(pos):
-            return "yes"
-        if rect_no.contains(pos):
-            return "no"
-        return ""
-
+    # --- мышь -----------------------------------------------------------------
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton and self.isEnabled() and self.rect().contains(event.position().toPoint()):
-            pos = event.position()
-            seg = self._segment_at(pos)
-            if seg == "yes":
-                self.setChecked(True, emit=True)
-            elif seg == "no":
-                self.setChecked(False, emit=True)
-            else:
-                self.setChecked(not self._checked, emit=True)
+            self.setChecked(not self._checked, emit=True)
         super().mouseReleaseEvent(event)
 
     def enterEvent(self, event):
+        self._hover = True
         self.update()
         super().enterEvent(event)
 
     def leaveEvent(self, event):
-        self._hover_seg = ""
+        self._hover = False
         self.update()
         super().leaveEvent(event)
 
-    def mouseMoveEvent(self, event):
-        seg = self._segment_at(event.position())
-        if seg != self._hover_seg:
-            self._hover_seg = seg
-            self.update()
-        super().mouseMoveEvent(event)
-
+    # --- отрисовка ------------------------------------------------------------
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
         painter.setRenderHint(QPainter.TextAntialiasing, True)
         w, h = float(self.width()), float(self.height())
-        rect = QRectF(0.5, 0.5, w - 1.0, h - 1.0)
-        radius = rect.height() / 2.0
         enabled = self.isEnabled()
+        pos = self._get_knob_pos()
+        on = pos > 0.5
 
-        # Лёгкая стеклянная капсула-пилл.
-        painter.setPen(QPen(QColor(255, 255, 255, 30 if enabled else 16), 1.0))
-        painter.setBrush(QColor(255, 255, 255, 14 if enabled else 8))
-        painter.drawRoundedRect(rect, radius, radius)
+        # Подпись слева (по реальной ширине текста — без наезда на трек).
+        painter.setFont(self._caption_font)
+        painter.setPen(QColor("#C9CEDB") if enabled else QColor("#646B7A"))
+        cap_rect = QRectF(2.0, 0.0, float(self._caption_width()) + 1.0, h)
+        painter.drawText(cap_rect, Qt.AlignVCenter | Qt.AlignLeft, self.CAPTION)
 
-        # Подпись слева.
-        font = QFont("Segoe UI", 9, QFont.DemiBold)
-        painter.setFont(font)
-        painter.setPen(QColor("#C9CEDB") if enabled else QColor("#6B7280"))
-        label_rect = QRectF(10.0, 0.0, w - 86.0, h)
-        painter.drawText(label_rect, Qt.AlignVCenter | Qt.AlignLeft, "Автозапуск")
+        track = self._track_rect()
+        radius = track.height() / 2.0
 
-        rect_no, rect_yes = self._segments()
-        for key, seg_rect, text, color in (
-            ("yes", rect_yes, "ДА", self.ON_COLOR),
-            ("no", rect_no, "НЕТ", self.OFF_COLOR),
-        ):
-            active = (key == "yes") == self._checked
-            hovered = key == self._hover_seg and enabled
-            seg_radius = seg_rect.height() / 2.0
-            if active:
-                fill = QColor(color)
-                fill.setAlpha(225 if enabled else 110)
-                # мягкое свечение активного сегмента
-                if enabled:
-                    glow = QRadialGradient(seg_rect.center(), seg_rect.width() * 1.35)
-                    gc = QColor(color)
-                    gc.setAlpha(70)
-                    glow.setColorAt(0.0, gc)
-                    glow.setColorAt(1.0, QColor(color.red(), color.green(), color.blue(), 0))
-                    painter.setPen(Qt.NoPen)
-                    painter.setBrush(glow)
-                    painter.drawEllipse(seg_rect.center(), seg_rect.width() * 1.2, seg_rect.height() * 1.1)
-                painter.setPen(QPen(QColor(255, 255, 255, 70), 1.0))
-                painter.setBrush(fill)
-                painter.drawRoundedRect(seg_rect, seg_radius, seg_radius)
-                text_color = QColor("#062117") if key == "yes" else QColor("#2B0509")
-                if not enabled:
-                    text_color.setAlpha(170)
-            else:
-                if hovered:
-                    painter.setPen(Qt.NoPen)
-                    painter.setBrush(QColor(255, 255, 255, 18))
-                    painter.drawRoundedRect(seg_rect, seg_radius, seg_radius)
-                text_color = QColor("#9AA1B2") if enabled else QColor("#5A6070")
-            seg_font = QFont("Segoe UI", 8, QFont.ExtraBold if active else QFont.DemiBold)
-            painter.setFont(seg_font)
+        # Трек: зелёный градиент во включённом состоянии, тёмное стекло — в выключенном.
+        if on:
+            grad = QLinearGradient(track.topLeft(), track.bottomRight())
+            top = QColor("#34D399") if enabled else QColor("#1F6E5A")
+            bottom = QColor("#059669") if enabled else QColor("#175245")
+            if pos < 1.0:
+                mix = 1.0 - pos
+                top = QColor(int(34 + (40 - 34) * mix), int(211 + (46 - 211) * mix), int(153 + (58 - 153) * mix))
+                bottom = QColor(int(5 + (16 - 5) * mix), int(150 + (22 - 150) * mix), int(105 + (32 - 105) * mix))
+            grad.setColorAt(0.0, top)
+            grad.setColorAt(1.0, bottom)
+            if enabled:
+                glow = QRadialGradient(track.center(), track.width() * 0.58)
+                glow.setColorAt(0.0, QColor(16, 185, 129, 60))
+                glow.setColorAt(1.0, QColor(16, 185, 129, 0))
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(glow)
+                painter.drawEllipse(track.center(), track.width() * 0.56, track.height() * 0.82)
+            painter.setPen(QPen(QColor(110, 231, 183, 200 if enabled else 110), 1.0))
+            painter.setBrush(grad)
+        else:
+            fill_alpha = 26 if enabled else 14
+            border_alpha = (78 if self._hover else 40) if enabled else 22
+            painter.setPen(QPen(QColor(255, 255, 255, border_alpha), 1.0))
+            painter.setBrush(QColor(255, 255, 255, fill_alpha))
+        painter.drawRoundedRect(track, radius, radius)
+
+        # Надпись внутри трека — в свободной от бегунка части.
+        free_x = track.left() + self.PAD
+        free_w = track.width() - self.PAD * 2 - self.KNOB
+        text_rect = QRectF(free_x + self.KNOB, track.top(), free_w, track.height()) if not on else \
+            QRectF(free_x, track.top(), free_w, track.height())
+        painter.setFont(self._track_font)
+        if on:
+            text_color = QColor("#04231A") if enabled else QColor("#0D3B2E")
             painter.setPen(text_color)
-            painter.drawText(seg_rect, Qt.AlignCenter, text)
+            painter.drawText(text_rect, Qt.AlignCenter, "ВКЛ")
+        else:
+            text_color = QColor("#C9CEDB") if enabled else QColor("#5A6170")
+            painter.setPen(text_color)
+            painter.drawText(text_rect, Qt.AlignCenter, "ВЫКЛ")
+
+        # Бегунок.
+        knob_d = float(self.KNOB)
+        knob_x = track.left() + self.PAD + pos * (track.width() - self.PAD * 2 - knob_d)
+        knob_rect = QRectF(knob_x, track.top() + (track.height() - knob_d) / 2.0, knob_d, knob_d)
+        knob_grad = QLinearGradient(knob_rect.topLeft(), knob_rect.bottomRight())
+        if enabled:
+            knob_grad.setColorAt(0.0, QColor("#FFFFFF"))
+            knob_grad.setColorAt(1.0, QColor("#D7DEEA"))
+        else:
+            knob_grad.setColorAt(0.0, QColor("#8B93A3"))
+            knob_grad.setColorAt(1.0, QColor("#6B7280"))
+        painter.setPen(QPen(QColor(6, 30, 24, 70), 1.0))
+        painter.setBrush(knob_grad)
+        painter.drawEllipse(knob_rect.adjusted(0.5, 0.5, -0.5, -0.5))
         painter.end()
 
 class NeonProgressBar(QWidget):

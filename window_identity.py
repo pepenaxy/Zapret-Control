@@ -6,9 +6,9 @@ Windows для процесса pythonw.exe (Store-версия Python) берё
 окну через SHGetPropertyStoreForWindow задаются свойства AppUserModel:
 
   * RelaunchIconResource        — путь к app_icon.ico,0
-  * RelaunchDisplayNameResource — "Zapret Control"
+  * RelaunchDisplayNameResource — "Apex" (config.APP_NAME)
   * RelaunchCommand             — команда перезапуска приложения
-  * ID                          — hussein.zapret.control.v1
+  * ID                          — hussein.apex.v1 (config.APP_USER_MODEL_ID)
 """
 
 import ctypes

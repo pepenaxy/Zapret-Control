@@ -25,11 +25,11 @@ from PySide6.QtCore import QObject, QThread, Signal
 import config
 
 TGLOCK_RELEASES_API = "https://api.github.com/repos/by-sonic/tglock/releases/latest"
-USER_AGENT = f"ZapretControl/{getattr(config, 'SHELL_VERSION', '2.1.0')}"
+USER_AGENT = f"Apex/{getattr(config, 'SHELL_VERSION', '2.3.0')}"
 
 
 def get_base_dir() -> Path:
-    """Возвращает папку, где лежит ZapretControl.exe или исходники приложения."""
+    """Возвращает папку, где лежит Apex.exe или исходники приложения."""
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent

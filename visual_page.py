@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Страница «Оформление» единого окна Zapret Control.
+"""Страница «Оформление» единого окна Apex.
 
 Только визуальные параметры:
   * Aurora Flow (переливающийся фон) и новогодний режим (снежинки);
@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import config
+import sound_manager
 import theme
 import visuals
 from logger import log_event
@@ -106,6 +108,11 @@ class VisualPage(QWidget):
             visual_layout, "Новогодние снежинки", [("off", "ВЫКЛ"), ("on", "ВКЛ")], width=150
         )
         self.snow_seg.changed.connect(self._on_snow)
+
+        self.sounds_seg = self._add_row(
+            visual_layout, "Звуковые эффекты интерфейса", [("off", "ВЫКЛ"), ("on", "ВКЛ")], width=150
+        )
+        self.sounds_seg.changed.connect(self._on_sounds)
 
         theme_label = QLabel("Тема оформления")
         theme_label.setObjectName("rowTitle")
@@ -235,9 +242,11 @@ class VisualPage(QWidget):
             "font": data.get("font", visuals.DEFAULT_FONT),
             "font_size": data.get("font_size", visuals.DEFAULT_FONT_SIZE),
             "text_color": data.get("text_color", "") or "",
+            "sounds_enabled": bool(data.get("sounds_enabled", getattr(config, "DEFAULT_SOUNDS_ENABLED", True))),
         }
         self.anim_seg.set_value("on" if self._data["animated"] else "off", emit=False)
         self.snow_seg.set_value("on" if self._data["snow"] else "off", emit=False)
+        self.sounds_seg.set_value("on" if self._data["sounds_enabled"] else "off", emit=False)
         self._sync_bg_combo()
         self.theme_picker.set_value(self._data["theme"], emit=False)
         self._sync_accent_picker()
@@ -304,6 +313,19 @@ class VisualPage(QWidget):
         self._data["snow"] = value == "on"
         self._save()
         msg = "Новогодние снежинки: " + ("включены" if self._data["snow"] else "выключены")
+        log_event(msg, "info")
+        self._show_message(msg)
+
+    def _on_sounds(self, value: str) -> None:
+        self._data["sounds_enabled"] = value == "on"
+        sound_manager.set_enabled(self._data["sounds_enabled"])
+        self._save()
+        if self._data["sounds_enabled"]:
+            # Мгновенная проба: пользователь сразу слышит звук при включении.
+            sound_manager.play("success")
+            msg = "Звуковые эффекты интерфейса: включены"
+        else:
+            msg = "Звуковые эффекты интерфейса: выключены"
         log_event(msg, "info")
         self._show_message(msg)
 

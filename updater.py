@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Модуль автообновления Zapret Control.
+"""Модуль автообновления Apex.
 
 Два канала:
   * движок zapret (config.REPO_API_URL) — архив bin/lists/lua/bat распаковывается
     в config.ROOT_DIR (рядом с .exe или в C:\\Tools\\fix при запуске из исходников);
-  * оболочка ZapretControl.exe (config.APP_REPO_API_URL) — новый .exe скачивается
-    во временный файл, затем .bat горячей подмены после выхода процесса заменяет
-    файл и перезапускает программу.
+  * оболочка Apex.exe (config.APP_REPO_API_URL, репозиторий pepenaxy/Apex) — новый
+    .exe скачивается во временный файл, затем .bat горячей подмены после выхода
+    процесса заменяет файл и перезапускает программу.
 """
 
 import hashlib
@@ -52,10 +52,11 @@ class UpdateInfo:
 
 
 class ShellUpdateInfo:
-    """Релиз оболочки ZapretControl.exe."""
+    """Релиз оболочки Apex.exe."""
 
-    def __init__(self, version, download_url, exe_name="ZapretControl.exe",
+    def __init__(self, version, download_url, exe_name=None,
                  release_name="", notes="", html_url="", asset_size=0, digest=""):
+        exe_name = exe_name or config.APP_EXE
         self.version = version
         self.download_url = download_url
         self.exe_name = exe_name
@@ -89,7 +90,7 @@ def _fetch_latest(url: str, timeout: int = 12) -> dict:
             timeout=timeout,
             headers={
                 "Accept": "application/vnd.github+json",
-                "User-Agent": "ZapretControl",
+                "User-Agent": "Apex",
             },
         )
         response.raise_for_status()
@@ -151,8 +152,27 @@ def check_engine_release(timeout: int = 12) -> UpdateInfo:
     return info
 
 
+def pick_shell_asset(assets) -> dict:
+    """Выбрать .exe-ассет оболочки из релиза GitHub.
+
+    Приоритет: Apex.exe (config.APP_EXE); если его нет — первый попавшийся .exe.
+    """
+    preferred = (config.APP_EXE or "Apex.exe").lower()
+    fallback = None
+    for asset in assets or []:
+        name = asset.get("name") or ""
+        low = name.lower()
+        if not (low.endswith(".exe") and asset.get("browser_download_url")):
+            continue
+        if low == preferred:
+            return asset
+        if fallback is None:
+            fallback = asset
+    return fallback
+
+
 def check_shell_update(timeout: int = 12):
-    """Обновление оболочки ZapretControl.exe из APP_REPO_API_URL."""
+    """Обновление оболочки Apex.exe из APP_REPO_API_URL (pepenaxy/Apex)."""
     url = (config.APP_REPO_API_URL or "").strip()
     if not url:
         return None
@@ -163,22 +183,13 @@ def check_shell_update(timeout: int = 12):
     version = tag.lstrip("vV")
     if not is_newer(version, config.SHELL_VERSION):
         return None
-    chosen = None
-    for asset in data.get("assets") or []:
-        name = asset.get("name") or ""
-        if not (name.lower().endswith(".exe") and asset.get("browser_download_url")):
-            continue
-        if name.lower() == "zapretcontrol.exe":
-            chosen = asset
-            break
-        if chosen is None:
-            chosen = asset
+    chosen = pick_shell_asset(data.get("assets") or [])
     if chosen is None:
         raise UpdateError("В релизе оболочки не найден .exe файл.")
     return ShellUpdateInfo(
         version=version,
         download_url=chosen["browser_download_url"],
-        exe_name=chosen.get("name") or "ZapretControl.exe",
+        exe_name=chosen.get("name") or config.APP_EXE,
         release_name=data.get("name") or tag,
         notes=data.get("body") or "",
         html_url=data.get("html_url") or "",
@@ -194,7 +205,7 @@ def check_shell_update(timeout: int = 12):
 def _download(url: str, dest: str, progress=None, expected_size: int = 0,
               expected_digest: str = "", bytes_progress=None) -> None:
     """Скачать файл с проверкой HTTP 200, размера и SHA-256 (если заданы)."""
-    headers = {"User-Agent": "ZapretControl", "Accept": "application/octet-stream"}
+    headers = {"User-Agent": "Apex", "Accept": "application/octet-stream"}
     total = int(expected_size or 0)
     done = 0
     last_pct = -1
@@ -355,14 +366,14 @@ def install_engine(progress=None) -> UpdateInfo:
 
 
 # --------------------------------------------------------------------------- #
-#  Оболочка ZapretControl.exe (горячая подмена через .bat)
+#  Оболочка Apex.exe (горячая подмена через .bat)
 # --------------------------------------------------------------------------- #
 
 def shell_target_path() -> str:
     """Путь к заменяемому .exe: сам запущенный файл в frozen-режиме, иначе рядом с приложением."""
     if getattr(sys, "frozen", False):
         return sys.executable
-    return os.path.join(config.BASE_DIR, "ZapretControl.exe")
+    return os.path.join(config.BASE_DIR, config.APP_EXE)
 
 
 def shell_update_temp_path(target_path: str = None) -> str:
@@ -371,7 +382,7 @@ def shell_update_temp_path(target_path: str = None) -> str:
 
 
 def cleanup_stale_update() -> None:
-    """Удалить остаточный ZapretControl.exe.update после прошлого обновления."""
+    """Удалить остаточный Apex.exe.update после прошлого обновления."""
     for suffix in (".update", ".new"):
         try:
             temp_path = shell_target_path() + suffix
@@ -528,7 +539,7 @@ def launch_swap_bat(bat_path: str) -> None:
 
 
 def apply_shell_update(info: ShellUpdateInfo, progress=None, progress_info=None) -> bool:
-    """Скачать новый .exe в ZapretControl.exe.update и запустить .bat горячей подмены.
+    """Скачать новый .exe в Apex.exe.update и запустить .bat горячей подмены.
 
     Проверяет HTTP 200, размер из GitHub API и SHA-256 digest (если указан).
     После возврата True приложению следует немедленно завершиться (_real_quit):
@@ -576,7 +587,7 @@ def apply_shell_update(info: ShellUpdateInfo, progress=None, progress_info=None)
         pass
 
     try:
-        bat_path = os.path.join(tempfile.gettempdir(), f"zapret_control_swap_{os.getpid()}.bat")
+        bat_path = os.path.join(tempfile.gettempdir(), f"apex_swap_{os.getpid()}.bat")
         with open(bat_path, "w", encoding="utf-8", newline="") as fh:
             fh.write(build_swap_bat(
                 new_path, target, os.getpid(), restart=True, launch_args=sys.argv[1:]

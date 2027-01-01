@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Экспорт и восстановление пользовательских данных Zapret Control в ZIP.
+"""Экспорт и восстановление пользовательских данных Apex в ZIP.
 
 В архив попадают:
   * lists\\*.txt                 — пользовательские списки доменов;
@@ -20,7 +20,7 @@ SECRET_ENTRY = "tools/tglock.secret"
 
 def suggested_backup_name() -> str:
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    return f"ZapretControl-backup-{stamp}.zip"
+    return f"Apex-backup-{stamp}.zip"
 
 
 def _list_files() -> list:

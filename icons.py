@@ -31,8 +31,10 @@ _DPR = 2
 NAV_ACCENTS = {
     "home": ("#00f5d4", "#00d2ff"),
     "presets": ("#a855f7", "#f59e0b"),
+    "routes": ("#00f5d4", "#a3e635"),
     "visual": ("#ec4899", "#f43f5e"),
     "telegram": ("#29b6f6", "#38bdf8"),
+    "hotkeys": ("#fb923c", "#facc15"),
 }
 
 
@@ -154,6 +156,15 @@ def _minimize(p):
     _line(p, 6.0, 12.0, 18.0, 12.0)
 
 
+def _maximize(p):
+    _polyline(p, [(5.2, 5.2), (18.8, 5.2), (18.8, 18.8), (5.2, 18.8), (5.2, 5.2)])
+
+
+def _restore(p):
+    _polyline(p, [(8.2, 8.2), (18.2, 8.2), (18.2, 18.2), (15.2, 18.2)])
+    _polyline(p, [(8.2, 5.8), (5.8, 5.8), (5.8, 15.2), (15.8, 15.2), (15.8, 12.0)])
+
+
 def _close(p):
     _line(p, 6.4, 6.4, 17.6, 17.6)
     _line(p, 17.6, 6.4, 6.4, 17.6)
@@ -184,6 +195,31 @@ def _telegram(p):
 
 
 
+def _shield(p):
+    """Щит Стража подключения (сетка 24×24)."""
+    path = QPainterPath()
+    path.moveTo(QPointF(12.0, 3.0))
+    path.lineTo(QPointF(19.4, 5.7))
+    path.lineTo(QPointF(19.0, 12.2))
+    path.cubicTo(QPointF(18.7, 16.4), QPointF(15.9, 19.4), QPointF(12.0, 21.2))
+    path.cubicTo(QPointF(8.1, 19.4), QPointF(5.3, 16.4), QPointF(5.0, 12.2))
+    path.lineTo(QPointF(4.6, 5.7))
+    path.closeSubpath()
+    p.drawPath(path)
+    _polyline(p, [(8.4, 12.2), (11.0, 14.8), (15.7, 9.6)])
+
+
+def _routes(p):
+    """Маршруты: сетевой граф из узлов и связей (сетка 24×24)."""
+    _circle(p, 5.0, 6.3, 2.15, fill=False)
+    _circle(p, 5.0, 17.7, 2.15, fill=False)
+    _circle(p, 19.0, 12.0, 2.35, fill=False)
+    _polyline(p, [(7.1, 6.7), (11.0, 8.7), (16.8, 10.9)])
+    _polyline(p, [(7.1, 17.3), (11.0, 15.3), (16.7, 13.1)])
+    _line(p, 5.0, 8.5, 5.0, 15.5)
+    _line(p, 9.8, 12.0, 15.8, 12.0)
+
+
 def _rocket(p):
     """Ракета обновления (сетка 24×24)."""
     body = QPainterPath()
@@ -201,6 +237,21 @@ def _rocket(p):
     _polyline(p, [(10.2, 17.4), (12.0, 21.4), (13.8, 17.4)])
 
 
+def _keyboard(p):
+    """Клавиатура / горячие клавиши: контур клавиатуры, ряд клавиш и пробел (24×24)."""
+    body = QPainterPath()
+    body.addRoundedRect(QRectF(2.6, 6.4, 18.8, 11.2), 2.6, 2.6)
+    p.drawPath(body)
+    # верхний ряд клавиш
+    for x in (6.2, 9.0, 11.8, 14.6, 17.4):
+        _circle(p, x, 10.1, 0.62, fill=True, color=None)
+    # второй ряд: короткие штрихи-клавиши
+    for x in (7.4, 12.0, 16.6):
+        _line(p, x, 13.0, x + 2.1, 13.0)
+    # пробел
+    _line(p, 8.0, 15.6, 16.0, 15.6)
+
+
 _DRAWERS = {
     "home": _home,
     "diag": _diag,
@@ -211,11 +262,16 @@ _DRAWERS = {
     "refresh": _refresh,
     "gear": _gear,
     "minimize": _minimize,
+    "maximize": _maximize,
+    "restore": _restore,
     "close": _close,
     "download": _download,
     "send": _send,
     "telegram": _telegram,
+    "shield": _shield,
+    "routes": _routes,
     "rocket": _rocket,
+    "hotkeys": _keyboard,
 }
 
 
@@ -323,6 +379,42 @@ def nav_pixmap(name, size=20, glow=False, boost=False):
     p.end()
     pm.setDevicePixelRatio(_DPR)
     return pm
+
+
+def tray_icon(active: bool = False, autotuning: bool = False) -> QIcon:
+    """Иконка трея с цветным индикатором: зелёный/красный/янтарный."""
+    color = QColor("#FFC400" if autotuning else ("#00E676" if active else "#FF1744"))
+    result = QIcon()
+    for size in (16, 20, 24, 32, 48, 64, 128, 256):
+        base = app_icon_pixmap(size)
+        if base.isNull():
+            base = QPixmap(size, size)
+            base.fill(Qt.transparent)
+        else:
+            base = base.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        if base.width() != size or base.height() != size:
+            canvas = QPixmap(size, size)
+            canvas.fill(Qt.transparent)
+            cp = QPainter(canvas)
+            cp.drawPixmap((size - base.width()) // 2, (size - base.height()) // 2, base)
+            cp.end()
+            base = canvas
+        painter = QPainter(base)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        radius = max(2.8, size * 0.245)
+        margin = max(0.8, size * 0.045)
+        cx = size - radius - margin
+        cy = size - radius - margin
+        border = max(1.0, size * 0.075)
+        painter.setPen(QPen(QColor("#0B0D12"), border))
+        painter.setBrush(color)
+        painter.drawEllipse(QPointF(cx, cy), radius, radius)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(255, 255, 255, 95))
+        painter.drawEllipse(QPointF(cx - radius * 0.28, cy - radius * 0.30), radius * 0.28, radius * 0.28)
+        painter.end()
+        result.addPixmap(base)
+    return result
 
 
 def nav_icon(name, normal_color="#8A90A0", active_color="#FFFFFF", size=18, glow=False, boost=False):

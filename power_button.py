@@ -20,6 +20,7 @@ from PySide6.QtGui import (
     QColor,
     QConicalGradient,
     QFont,
+    QFontMetrics,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -34,6 +35,14 @@ import theme
 from visuals import DEFAULT_POWER_STYLE, POWER_STYLES
 
 _VALID_STYLES = {key for key, _label in POWER_STYLES}
+
+# Единая цветовая схема состояний для всех четырёх стилей PowerButton.
+STATE_ON_COLOR = "#00E676"
+STATE_ON_SECONDARY = "#10B981"
+STATE_ON_TEXT = "#D1FAE5"
+STATE_OFF_COLOR = "#FF1744"
+STATE_OFF_SECONDARY = "#EF4444"
+STATE_OFF_TEXT = "#FFE4E6"
 
 
 class PowerButton(QWidget):
@@ -208,19 +217,13 @@ class PowerButton(QWidget):
             self._wave_ms = elapsed
 
         if self._running:
-            base = QColor("#34D399")
-            base2 = QColor("#059669")
-            glow = QColor("#10B981")
+            base = QColor(STATE_ON_COLOR)
+            base2 = QColor(STATE_ON_SECONDARY)
+            glow = QColor(STATE_ON_COLOR)
         else:
-            base = QColor(self._accent)
-            base2 = QColor(self._accent2)
-            glow = QColor(self._glow)
-        if not base.isValid():
-            base = QColor(theme.DEFAULT_ACCENT)
-        if not base2.isValid():
-            base2 = QColor(theme.DEFAULT_ACCENT2)
-        if not glow.isValid():
-            glow = QColor(base)
+            base = QColor(STATE_OFF_COLOR)
+            base2 = QColor(STATE_OFF_SECONDARY)
+            glow = QColor(STATE_OFF_COLOR)
 
         if self._style == "anime":
             self._paint_anime(painter, w, h, t, hover)
@@ -241,6 +244,8 @@ class PowerButton(QWidget):
             self._paint_neon(painter, cx, cy, t, hover, base, base2, glow)
 
         painter.restore()
+        # Отдельный бейдж состояния: одинаково читается во всех стилях.
+        self._draw_status_badge(painter, cx, h - 7.0, self._running, size=7, height=20.0)
         painter.end()
 
     def _draw_label(self, painter: QPainter, cx: float, cy: float, radius: float,
@@ -254,6 +259,42 @@ class PowerButton(QWidget):
         painter.setPen(QColor("#FFFFFF"))
         painter.drawText(rect, Qt.AlignCenter, text)
 
+    def _draw_status_badge(self, painter: QPainter, cx: float, bottom: float,
+                           running: bool, size: int = 9, height: float = 26.0,
+                           fixed_width: float = 0.0) -> None:
+        """Зелёный/красный бейдж статуса для любого из четырёх стилей."""
+        primary = QColor(STATE_ON_COLOR if running else STATE_OFF_COLOR)
+        secondary = QColor(STATE_ON_SECONDARY if running else STATE_OFF_SECONDARY)
+        text_color = QColor(STATE_ON_TEXT if running else STATE_OFF_TEXT)
+        text = "ВКЛЮЧЕНО" if running else "ВЫКЛЮЧЕНО"
+        font = QFont("Segoe UI", size, QFont.Bold)
+        font.setLetterSpacing(QFont.AbsoluteSpacing, 0.7)
+        fm = QFontMetrics(font)
+        width = fixed_width if fixed_width > 0 else max(84.0, float(fm.horizontalAdvance(text)) + 26.0)
+        width = min(width, max(84.0, fm.horizontalAdvance(text) + 34.0))
+        rect = QRectF(cx - width / 2.0, bottom - height, width, height)
+        radius = height / 2.0
+
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.TextAntialiasing, True)
+        # Двухслойное неоновое свечение вокруг бейджа.
+        painter.setPen(Qt.NoPen)
+        for spread, alpha in ((5.0, 38), (2.5, 62)):
+            painter.setBrush(QColor(primary.red(), primary.green(), primary.blue(), alpha))
+            painter.drawRoundedRect(rect.adjusted(-spread, -spread, spread, spread),
+                                    radius + spread, radius + spread)
+        fill = QLinearGradient(rect.topLeft(), rect.bottomRight())
+        fill.setColorAt(0.0, QColor(primary.red(), primary.green(), primary.blue(), 82))
+        fill.setColorAt(1.0, QColor(secondary.red(), secondary.green(), secondary.blue(), 42))
+        painter.setBrush(fill)
+        painter.setPen(QPen(QColor(primary.red(), primary.green(), primary.blue(), 240), 1.8))
+        painter.drawRoundedRect(rect, radius, radius)
+        painter.setFont(font)
+        painter.setPen(text_color)
+        painter.drawText(rect, Qt.AlignCenter, text)
+        painter.restore()
+
     def _paint_neon(self, painter, cx, cy, t, hover, base, base2, glow) -> None:
         radius = self.DIAMETER / 2.0
         gr, gg, gb = glow.red(), glow.green(), glow.blue()
@@ -261,7 +302,7 @@ class PowerButton(QWidget):
 
         # 1) Пульсирующее внешнее свечение
         pulse = 0.5 + 0.5 * math.sin(t * 2.3)
-        strength = (0.60 + 0.16 * pulse if self._running else 0.36 + 0.05 * pulse)
+        strength = (0.64 + 0.16 * pulse if self._running else 0.48 + 0.08 * pulse)
         strength = min(1.15, strength + 0.20 * hover)
         outer = QRadialGradient(QPointF(cx, cy), self.GLOW_RADIUS)
         outer.setColorAt(0.0, QColor(gr, gg, gb, int(155 * strength)))
@@ -332,9 +373,10 @@ class PowerButton(QWidget):
         painter.drawEllipse(QPointF(cx, cy), radius, radius)
 
         painter.setBrush(Qt.NoBrush)
-        painter.setPen(QPen(QColor(255, 255, 255, int(42 + 34 * hover)), 1.3))
-        painter.drawEllipse(QPointF(cx, cy), radius - 1.0, radius - 1.0)
-        painter.setPen(QPen(QColor(255, 255, 255, int(22 + 18 * hover)), 1.0))
+        painter.setPen(QPen(QColor(glow.red(), glow.green(), glow.blue(), 230), 2.0))
+        painter.drawEllipse(QPointF(cx, cy), radius - 1.3, radius - 1.3)
+        inner = base.lighter(150)
+        painter.setPen(QPen(QColor(inner.red(), inner.green(), inner.blue(), 125), 1.0))
         painter.drawEllipse(QPointF(cx, cy), radius - 6.5, radius - 6.5)
 
         self._draw_label(painter, cx, cy, radius, "ВЫКЛЮЧИТЬ" if self._running else "ВКЛЮЧИТЬ")
@@ -344,7 +386,7 @@ class PowerButton(QWidget):
         gr, gg, gb = glow.red(), glow.green(), glow.blue()
 
         pulse = 0.5 + 0.5 * math.sin(t * 2.7)
-        strength = (0.62 + 0.18 * pulse if self._running else 0.36 + 0.06 * pulse)
+        strength = (0.66 + 0.16 * pulse if self._running else 0.48 + 0.08 * pulse)
         strength = min(1.15, strength + 0.20 * hover)
         outer = QRadialGradient(QPointF(cx, cy), self.GLOW_RADIUS)
         outer.setColorAt(0.0, QColor(gr, gg, gb, int(145 * strength)))
@@ -388,14 +430,21 @@ class PowerButton(QWidget):
         painter.drawEllipse(QPointF(cx, cy), breath, breath)
 
         painter.setBrush(Qt.NoBrush)
-        painter.setPen(QPen(QColor(255, 255, 255, int(44 + 34 * hover)), 1.3))
-        painter.drawEllipse(QPointF(cx, cy), breath - 1.0, breath - 1.0)
+        painter.setPen(QPen(QColor(glow.red(), glow.green(), glow.blue(), 225), 2.0))
+        painter.drawEllipse(QPointF(cx, cy), breath - 1.2, breath - 1.2)
+        inner = base.lighter(150)
+        painter.setPen(QPen(QColor(inner.red(), inner.green(), inner.blue(), 105), 1.0))
+        painter.drawEllipse(QPointF(cx, cy), max(4.0, breath - 6.5), max(4.0, breath - 6.5))
         self._draw_label(painter, cx, cy, radius, "ВЫКЛЮЧИТЬ" if self._running else "ВКЛЮЧИТЬ")
 
     def _paint_reactor(self, painter, cx, cy, t, hover, base, base2, glow) -> None:
         radius = self.DIAMETER / 2.0
         gr, gg, gb = glow.red(), glow.green(), glow.blue()
-        glow_alpha = int((0.62 + 0.16 * math.sin(t * 2.1)) * 150) if self._running else 88
+        glow_alpha = (
+            int((0.66 + 0.16 * math.sin(t * 2.1)) * 150)
+            if self._running
+            else int((0.52 + 0.10 * math.sin(t * 2.1)) * 135)
+        )
         outer = QRadialGradient(QPointF(cx, cy), self.GLOW_RADIUS)
         outer.setColorAt(0.0, QColor(gr, gg, gb, min(255, glow_alpha)))
         outer.setColorAt(0.55, QColor(gr, gg, gb, int(glow_alpha * 0.42)))
@@ -460,8 +509,11 @@ class PowerButton(QWidget):
         painter.drawEllipse(QPointF(cx, cy), radius, radius)
 
         painter.setBrush(Qt.NoBrush)
-        painter.setPen(QPen(QColor(255, 255, 255, int(52 + 34 * hover)), 1.4))
-        painter.drawEllipse(QPointF(cx, cy), radius - 1.0, radius - 1.0)
+        painter.setPen(QPen(QColor(glow.red(), glow.green(), glow.blue(), 235), 2.2))
+        painter.drawEllipse(QPointF(cx, cy), radius - 1.3, radius - 1.3)
+        inner = base.lighter(150)
+        painter.setPen(QPen(QColor(inner.red(), inner.green(), inner.blue(), 115), 1.0))
+        painter.drawEllipse(QPointF(cx, cy), radius - 6.5, radius - 6.5)
         self._draw_label(painter, cx, cy, radius, "ВЫКЛЮЧИТЬ" if self._running else "ВКЛЮЧИТЬ")
 
     ANIME_ASPECT = 1074.0 / 720.0
@@ -498,8 +550,10 @@ class PowerButton(QWidget):
         tension_deg = 0.55 * hover * math.sin(t * 3.4)
         tension_lift = -2.4 * hover
 
-        glow = QColor("#10B981") if running else QColor("#F43F5E")
-        accent = QColor("#34D399") if running else QColor("#FF4D6D")
+        primary = QColor(STATE_ON_COLOR if running else STATE_OFF_COLOR)
+        secondary = QColor(STATE_ON_SECONDARY if running else STATE_OFF_SECONDARY)
+        glow = QColor(primary)
+        accent = QColor("#34D399") if running else QColor("#FF6B6B")
 
         # Спрайт вписываем по ширине; оставляем место для свечения и волны.
         sprite_w = int(round(w * 0.952))
@@ -529,6 +583,28 @@ class PowerButton(QWidget):
         painter.setPen(Qt.NoPen)
         painter.setBrush(aura)
         painter.drawEllipse(aura_center, aura_r, aura_r)
+        painter.restore()
+
+        # 1.5) Рамка-подложка с зелёным/красным неоновым свечением.
+        frame = QRectF(ox - 4.0, oy - 4.0, pix.width() + 8.0, pix.height() + 8.0)
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setBrush(Qt.NoBrush)
+        for spread, pen_width, alpha in ((11.0, 7.0, 32), (5.0, 4.0, 88), (0.0, 2.2, 235)):
+            glow_rect = frame.adjusted(-spread, -spread, spread, spread)
+            glow_color = QColor(primary.red(), primary.green(), primary.blue(), alpha)
+            painter.setPen(QPen(glow_color, pen_width))
+            painter.drawRoundedRect(glow_rect, 24.0 + spread, 24.0 + spread)
+        plate = QLinearGradient(frame.topLeft(), frame.bottomRight())
+        plate.setColorAt(0.0, QColor(primary.red(), primary.green(), primary.blue(), 42))
+        plate.setColorAt(0.52, QColor(10, 14, 24, 74))
+        plate.setColorAt(1.0, QColor(secondary.red(), secondary.green(), secondary.blue(), 28))
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(plate)
+        painter.drawRoundedRect(frame, 24.0, 24.0)
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(QColor(primary.red(), primary.green(), primary.blue(), 220), 1.9))
+        painter.drawRoundedRect(frame, 24.0, 24.0)
         painter.restore()
 
         # 2) Персонаж: покачивание, дыхание, наклон и импульс вниз.
@@ -566,6 +642,10 @@ class PowerButton(QWidget):
         btn_cy = dome_y + press_dy + (2.0 if running else 0.0) + press * 4.0
         self._paint_censor_button(painter, QPointF(dome_x, btn_cy), button_r, t, hover,
                                   running, press, accent, glow)
+
+        # 5) Бейдж состояния под персонажем (зелёный/красный).
+        badge_bottom = min(h - 8.0, oy + pix.height() + 40.0)
+        self._draw_status_badge(painter, w / 2.0, badge_bottom, running, size=10, height=28.0)
 
     def _paint_censor_button(self, painter: QPainter, center: QPointF, radius: float,
                              t: float, hover: float, running: bool, press: float,
@@ -625,12 +705,12 @@ class PowerButton(QWidget):
         # Корпус кнопки с объёмным градиентом.
         if running:
             base_a = QColor("#6EE7B7")
-            base_b = QColor("#10B981")
+            base_b = QColor(STATE_ON_SECONDARY)
             base_c = QColor("#047857")
         else:
-            base_a = QColor("#FF7A7A")
-            base_b = QColor("#E11D48")
-            base_c = QColor("#8F0F2E")
+            base_a = QColor("#FF6B6B")
+            base_b = QColor(STATE_OFF_COLOR)
+            base_c = QColor("#991B1B")
         body = QRadialGradient(QPointF(cx - r * 0.34, cy - r * 0.38), r * 1.85)
         body.setColorAt(0.0, base_a.lighter(118 if hover > 0.2 else 106))
         body.setColorAt(0.46, base_b)
@@ -700,8 +780,8 @@ class PowerButton(QWidget):
         """Простой фоллбэк, если спрайт не найден."""
         cx, cy = w / 2.0, h / 2.0
         running = self._running
-        color = QColor("#10B981") if running else QColor("#F43F5E")
-        painter.setPen(Qt.NoPen)
+        color = QColor(STATE_ON_COLOR if running else STATE_OFF_COLOR)
+        painter.setPen(QPen(QColor(color.red(), color.green(), color.blue(), 220), 4.0))
         painter.setBrush(color)
         painter.drawEllipse(QPointF(cx, cy - 10), 82, 82)
         painter.setPen(QColor("#FFFFFF"))
@@ -709,6 +789,7 @@ class PowerButton(QWidget):
         painter.setFont(font)
         painter.drawText(QRectF(cx - 82, cy - 92, 164, 164), Qt.AlignCenter,
                          "РАЗБАН" if running else "БАН ВСЕХ")
+        self._draw_status_badge(painter, cx, h - 8.0, running, size=10, height=28.0)
 
     def sizeHint(self) -> QSize:
         return QSize(200, 200)

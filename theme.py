@@ -80,8 +80,47 @@ QScrollArea#pageScroll > QWidget > QWidget {{
     background: transparent;
     border: none;
 }}
+QScrollBar:vertical {{
+    background: transparent;
+    width: 8px;
+    margin: 2px;
+}}
+QScrollBar::handle:vertical {{
+    background: {rgba(accent, 95)};
+    border-radius: 4px;
+    min-height: 24px;
+}}
+QScrollBar::handle:vertical:hover {{
+    background: {rgba(accent, 160)};
+}}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+    height: 0px;
+    border: none;
+    background: transparent;
+}}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
+    background: transparent;
+}}
+QScrollBar:horizontal {{
+    background: transparent;
+    height: 8px;
+    margin: 2px;
+}}
+QScrollBar::handle:horizontal {{
+    background: {rgba(accent, 95)};
+    border-radius: 4px;
+    min-width: 24px;
+}}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
+    width: 0px;
+    border: none;
+    background: transparent;
+}}
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
+    background: transparent;
+}}
 QFrame#sidebar {{
-    background-color: rgba(13, 15, 22, 215);
+    background-color: rgba(13, 15, 22, 255);
     border: none;
     border-right: 1px solid {rgba(accent, 70)};
     border-top-left-radius: 18px;
@@ -155,6 +194,15 @@ QPushButton#navBtn[navKey="telegram"]:checked {{
     border: 1px solid rgba(56, 189, 248, 205);
     color: #F0FAFF;
 }}
+QPushButton#navBtn[navKey="hotkeys"]:hover {{
+    background: rgba(251, 146, 60, 26);
+    border-color: rgba(250, 204, 21, 110);
+}}
+QPushButton#navBtn[navKey="hotkeys"]:checked {{
+    background: rgba(251, 146, 60, 44);
+    border: 1px solid rgba(251, 146, 60, 205);
+    color: #FFF8EC;
+}}
 QPushButton#navBtn[collapsed="true"] {{
     padding: 10px 0px;
 }}
@@ -183,28 +231,37 @@ QLabel#sidebarSign {{
 }}
 QFrame#card {{
     background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-        stop:0 rgba(24, 28, 44, 208), stop:0.55 rgba(15, 18, 29, 196), stop:1 rgba(11, 14, 23, 188));
+        stop:0 rgba(24, 28, 44, 255), stop:0.55 rgba(15, 18, 29, 255), stop:1 rgba(11, 14, 23, 255));
     border: 1px solid {rgba(accent, 74)};
     border-radius: 16px;
 }}
 QFrame#card:hover {{
     border: 1px solid {rgba(accent, 195)};
     background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-        stop:0 rgba(30, 36, 56, 218), stop:0.55 rgba(19, 23, 37, 206), stop:1 rgba(14, 18, 29, 198));
+        stop:0 rgba(30, 36, 56, 255), stop:0.55 rgba(19, 23, 37, 255), stop:1 rgba(14, 18, 29, 255));
 }}
 QFrame#miniCard {{
     background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-        stop:0 rgba(22, 26, 40, 198), stop:1 rgba(12, 15, 24, 182));
+        stop:0 rgba(22, 26, 40, 255), stop:1 rgba(12, 15, 24, 255));
     border: 1px solid {rgba(accent, 58)};
     border-radius: 14px;
 }}
 QFrame#miniCard:hover {{
     border: 1px solid {rgba(accent, 180)};
-    background-color: rgba(24, 29, 46, 210);
+    background-color: rgba(24, 29, 46, 255);
+}}
+QFrame#domainRow {{
+    background-color: rgba(18, 22, 36, 255);
+    border: 1px solid {rgba(accent, 74)};
+    border-radius: 12px;
+}}
+QFrame#domainRow:hover {{
+    background-color: rgba(26, 32, 50, 255);
+    border: 1px solid {rgba(accent, 170)};
 }}
 QFrame#hudBar {{
     background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-        stop:0 rgba(18, 22, 36, 200), stop:0.5 rgba(24, 28, 46, 188), stop:1 rgba(14, 18, 30, 198));
+        stop:0 rgba(18, 22, 36, 255), stop:0.5 rgba(24, 28, 46, 255), stop:1 rgba(14, 18, 30, 255));
     border: 1px solid {rgba(accent, 82)};
     border-radius: 16px;
 }}
@@ -213,12 +270,12 @@ QFrame#hudBar:hover {{
 }}
 QFrame#telemetryBar {{
     background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-        stop:0 rgba(16, 20, 32, 196), stop:0.5 rgba(22, 27, 44, 184), stop:1 rgba(13, 17, 28, 196));
+        stop:0 rgba(16, 20, 32, 255), stop:0.5 rgba(22, 27, 44, 255), stop:1 rgba(13, 17, 28, 255));
     border: 1px solid {rgba(accent, 70)};
     border-radius: 16px;
 }}
 QFrame#pingBar {{
-    background-color: rgba(9, 12, 20, 150);
+    background-color: rgba(9, 12, 20, 255);
     border: 1px solid {white_border(28)};
     border-radius: 12px;
 }}
@@ -246,22 +303,22 @@ QPushButton#ccTab:checked {{
     color: #FFFFFF;
 }}
 QLabel#hudBadge {{
-    font-size: {fs(11)}px;
+    font-size: {fs(10)}px;
     font-weight: 700;
     color: #EAF7FF;
     background: {rgba(accent, 32)};
     border: 1px solid {rgba(accent, 58)};
     border-radius: 14px;
-    padding: 0px 12px;
+    padding: 0px 9px;
 }}
 QLabel#hudStatus {{
-    font-size: {fs(11)}px;
+    font-size: {fs(10)}px;
     font-weight: 600;
     color: {MUTED};
     background: rgba(255, 255, 255, 10);
     border: 1px solid rgba(255, 255, 255, 20);
     border-radius: 14px;
-    padding: 0px 12px;
+    padding: 0px 6px;
 }}
 QLabel#hudStatus[state="on"] {{
     color: #A7F3D0;
@@ -272,6 +329,20 @@ QLabel#hudStatus[state="off"] {{
     color: #FECACA;
     border: 1px solid rgba(248, 113, 113, 64);
     background: rgba(248, 113, 113, 24);
+}}
+QLabel#hudToast {{
+    font-size: {fs(10)}px;
+    font-weight: 600;
+    color: #EAF7FF;
+    background: rgba(10, 14, 24, 238);
+    border: 1px solid {rgba(accent, 150)};
+    border-radius: 12px;
+    padding: 0px 12px;
+}}
+QLabel#hudToast[state="error"] {{
+    color: #FEE2E2;
+    border: 1px solid rgba(248, 113, 113, 170);
+    background: rgba(38, 12, 16, 240);
 }}
 QLabel#toggleState {{
     font-size: {fs(11)}px;
@@ -290,6 +361,30 @@ QLabel#toggleState[state="off"] {{
     color: #2B0509;
     background: {STATE_OFF};
     border: 1px solid #FCA5A5;
+}}
+QPushButton#hudGuard {{
+    background: rgba(255, 255, 255, 12);
+    border: 1px solid rgba(255, 255, 255, 28);
+    border-radius: 14px;
+    color: {MUTED};
+    font-size: 8px;
+    font-weight: 700;
+    padding: 0px 4px;
+}}
+QPushButton#hudGuard:hover {{
+    background: rgba(255, 255, 255, 25);
+    border-color: rgba(255, 255, 255, 68);
+    color: {tcol};
+}}
+QPushButton#hudGuard[state="on"] {{
+    background: rgba(16, 185, 129, 42);
+    border: 1px solid rgba(0, 230, 118, 150);
+    color: #A7F3D0;
+}}
+QPushButton#hudGuard[state="on"]:hover {{
+    background: rgba(16, 185, 129, 72);
+    border-color: #00E676;
+    color: #D1FAE5;
 }}
 QPushButton#hudGear {{
     border: 1px solid {rgba(accent, 130)};
@@ -319,6 +414,24 @@ QPushButton#compactBtn:hover {{
     background: rgba(36, 43, 64, 220);
 }}
 QPushButton#compactBtn:disabled {{
+    color: #5A6070;
+    border-color: #232833;
+}}
+QPushButton#deleteBtn {{
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+        stop:0 rgba(30, 36, 54, 205), stop:1 rgba(17, 21, 34, 190));
+    border: 1px solid {rgba(accent, 110)};
+    border-radius: 11px;
+    padding: 2px 12px;
+    font-size: {fs(12)}px;
+    font-weight: 700;
+    color: {tcol};
+}}
+QPushButton#deleteBtn:hover {{
+    border-color: {rgba(accent, 225)};
+    background: rgba(36, 43, 64, 220);
+}}
+QPushButton#deleteBtn:disabled {{
     color: #5A6070;
     border-color: #232833;
 }}
@@ -962,6 +1075,33 @@ QLineEdit#quickSiteInput {{
 }}
 QLineEdit#quickSiteInput:focus {{
     border-color: {rgba(accent, 220)};
+}}
+QKeySequenceEdit#hotkeyField {{
+    background: transparent;
+    border: none;
+    padding: 0px;
+    margin: 0px;
+}}
+QKeySequenceEdit#hotkeyField QLineEdit {{
+    background: rgba(15, 20, 32, 217);
+    border: 1px solid rgba(255, 255, 255, 56);
+    border-radius: 10px;
+    padding: 4px 12px;
+    font-size: {fs(12)}px;
+    font-weight: 700;
+    color: {tcol};
+    selection-background-color: {rgba(accent, 90)};
+}}
+QKeySequenceEdit#hotkeyField QLineEdit:hover {{
+    border: 1px solid rgba(0, 230, 118, 140);
+    background: rgba(18, 26, 38, 228);
+}}
+QKeySequenceEdit#hotkeyField QLineEdit:focus {{
+    border: 1.5px solid #00E676;
+    background: rgba(12, 28, 26, 235);
+}}
+QKeySequenceEdit#hotkeyField:focus {{
+    background: transparent;
 }}
 QLabel#quickSiteResult {{
     font-size: {fs(11)}px;

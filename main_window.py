@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Главное окно Zapret Control: единое окно 880x640 с левой боковой панелью.
+"""Главное окно Apex: единое окно 880x640 с левой боковой панелью.
 
 Основные вкладки (QStackedWidget): Главная, Пресеты, Оформление, Telegram.
 Технические разделы (Списки и Стратегии, Диагностика и Сеть, Система и
@@ -9,15 +9,20 @@
 обновлений (движок zapret и оболочка .exe).
 """
 
+import ctypes
 import os
 import re
+import sys
+import threading
 import time
 
 from PySide6.QtCore import (
     QEasingCurve,
     QEvent,
     QParallelAnimationGroup,
+    QPoint,
     QPropertyAnimation,
+    QRect,
     QSettings,
     QSize,
     QThread,
@@ -47,9 +52,13 @@ import autostart
 import autotest
 import bat_parser
 import config
+import connection_guard
+import guard_history
+import hotkeys as hotkeys_mod
 import icons
 import install_manager
 import services
+import sound_manager
 import theme
 import updater
 import visuals
@@ -86,8 +95,10 @@ class MainWindow(QWidget):
     NAV_ITEMS = [
         ("Главная", "home"),
         ("Пресеты", "presets"),
+        ("Маршруты", "routes"),
         ("Оформление", "visual"),
         ("Telegram", "telegram"),
+        ("Клавиши", "hotkeys"),
     ]
 
     SIDEBAR_EXPANDED_WIDTH = 225
@@ -95,9 +106,13 @@ class MainWindow(QWidget):
 
     def __init__(self, start_minimized: bool = False, start_autostart: bool = False):
         super().__init__()
-        self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
+        self.setWindowFlags(
+            Qt.FramelessWindowHint | Qt.Window | Qt.WindowSystemMenuHint
+            | Qt.WindowMinMaxButtonsHint
+        )
         self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.setFixedSize(880, 640)
+        self.setMinimumSize(840, 600)
+        self.resize(880, 640)
         self.setWindowTitle(config.APP_NAME)
         if os.path.isfile(config.ICON_PATH):
             self.setWindowIcon(QIcon(config.ICON_PATH))
@@ -121,10 +136,36 @@ class MainWindow(QWidget):
         self._tray = None
         self._tray_menu = None
         self._tray_strategy_menu = None
+        self._tray_status_action = None
+        self._tray_toggle_action = None
+        self._tray_autotune_action = None
+        self._tray_restart_action = None
+        self._tray_guard_action = None
+        self._autotest_running = False
+        self._autotune_trigger = ""
+        self._pending_guard_trigger = None
+        self._uptime_started_at = None
+        self._uptime_profile = ""
+        self._hotkeys = None
+        self._hotkey_status_text = ""
+        self._hotkey_status_error = False
+        self._custom_maximized = False
+        self._normal_geometry = None
+        self._resize_edges = 0
+        self._resize_start_pos = QPoint()
+        self._resize_start_geom = QRect()
+        self._resize_manual = False
+        self._edge_cursor_active = False
+        self._app_event_filter_installed = False
         self._hide_anim = None
         self._control_center = None
         self._watchdog_failures = 0
         self._watchdog_restart_at = 0.0
+        self._guard_checking = False
+        self._guard_manual = False
+        self._guard_check_worker = None
+        self._guard_cancel = None
+        self._guard_timer = None
         self._ping_busy = False
         self._ping_worker = None
         self._telegram_connect_pending = False
@@ -138,6 +179,9 @@ class MainWindow(QWidget):
             pass
 
         self._visual = visuals.load_settings()
+        sound_manager.set_enabled(
+            bool(self._visual.get("sounds_enabled", getattr(config, "DEFAULT_SOUNDS_ENABLED", True)))
+        )
         self._theme_id = self._visual["theme"]
         self._animated = bool(self._visual["animated"])
         self._accent = self._visual.get("accent", "")
@@ -151,6 +195,11 @@ class MainWindow(QWidget):
         self._setup_tray()
         self._apply_app_theme()
         self._sync_hud_metrics()
+        self._update_guard_indicator()
+
+        self._guard_timer = QTimer(self)
+        self._guard_timer.timeout.connect(self._on_guard_timer_timeout)
+        self._apply_guard_timer_state()
 
         self._poll_timer = QTimer(self)
         self._poll_timer.setInterval(2000)
@@ -174,6 +223,11 @@ class MainWindow(QWidget):
 
         # Иконка в панели задач: окно объявляет свой AppUserModelID и RelaunchIconResource.
         apply_taskbar_identity(int(self.winId()))
+        self._setup_hotkeys()
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
+            self._app_event_filter_installed = True
 
     def _migrate_old_settings(self) -> None:
         if self._settings.value("profile", ""):
@@ -272,8 +326,13 @@ class MainWindow(QWidget):
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(0)
 
-        self.title_bar = TitleBar(self.NAV_ITEMS[0][0], "", with_gear=False, with_diag=False)
+        self.title_bar = TitleBar(
+            self.NAV_ITEMS[0][0], f"v{config.SHELL_VERSION}",
+            with_gear=False, with_diag=False, with_maximize=True,
+        )
         self.title_bar.minimize_clicked.connect(self.showMinimized)
+        self.title_bar.maximize_clicked.connect(self._toggle_max_restore)
+        self.title_bar.double_clicked.connect(self._toggle_max_restore)
         self.title_bar.close_clicked.connect(self._quit)
         self.title_bar.update_clicked.connect(self._install_update)
         right.addWidget(self.title_bar)
@@ -284,7 +343,9 @@ class MainWindow(QWidget):
         right.addWidget(self.stack, 1)
         root_layout.addLayout(right, 1)
 
-        # Страницы: 4 основные вкладки; технические разделы — в «Центре управления»
+        # Страницы: 6 основных вкладок; технические разделы — в «Центре управления»
+        from hotkeys_page import HotkeysPage
+        from lists_page import RoutesPage
         from presets_page import PresetsPage
         from telegram_page import TelegramPage
         from visual_page import VisualPage
@@ -292,34 +353,30 @@ class MainWindow(QWidget):
         self.home_page = self._build_home_page()
         self.presets_page = PresetsPage()
         self.presets_page.settings_applied.connect(self._poll_status)
+        self.routes_page = RoutesPage(self._profiles, self._selected_profile)
+        self.routes_page.profile_selected.connect(self._on_profile_changed)
+        self.routes_page.settings_applied.connect(self._poll_status)
         self.visual_page = VisualPage(self._visual)
         self.visual_page.visual_changed.connect(self._on_visual_changed)
         self.telegram_page = TelegramPage()
         self.telegram_page.manager.status_changed.connect(self._on_telegram_status_changed)
         self.telegram_page.manager.link_updated.connect(self._on_telegram_link_updated)
         self.telegram_page.manager.download_finished.connect(self._on_telegram_download_finished)
+        self.hotkeys_page = HotkeysPage(self._visual)
+        self.hotkeys_page.settings_changed.connect(self._on_hotkeys_settings_changed)
 
         self.stack.addWidget(self.home_page)
         self.stack.addWidget(self.presets_page)
+        self.stack.addWidget(self.routes_page)
         self.stack.addWidget(self.visual_page)
         self.stack.addWidget(self.telegram_page)
+        self.stack.addWidget(self.hotkeys_page)
         self._update_telegram_indicator()
 
         self._nav_buttons[0].setChecked(True)
         self.stack.setCurrentIndex(0)
         self._set_sidebar_collapsed(self._sidebar_collapsed, animate=False, save=False)
         self._refresh_nav_icons()
-
-    def eventFilter(self, obj, event):
-        if obj in self._nav_buttons:
-            index = self._nav_buttons.index(obj)
-            if event.type() == QEvent.Type.Enter:
-                self._nav_hover[index] = True
-                self._refresh_nav_icons()
-            elif event.type() == QEvent.Type.Leave:
-                self._nav_hover[index] = False
-                self._refresh_nav_icons()
-        return super().eventFilter(obj, event)
 
     def _refresh_nav_icons(self) -> None:
         for index, btn in enumerate(self._nav_buttons):
@@ -347,8 +404,8 @@ class MainWindow(QWidget):
         hud.setObjectName("hudBar")
         hud.setFixedHeight(58)
         hud_layout = QHBoxLayout(hud)
-        hud_layout.setContentsMargins(8, 8, 6, 8)
-        hud_layout.setSpacing(5)
+        hud_layout.setContentsMargins(6, 8, 6, 8)
+        hud_layout.setSpacing(4)
 
         self.strategy_badge = QLabel("Стратегия —")
         self.strategy_badge.setObjectName("hudBadge")
@@ -363,6 +420,16 @@ class MainWindow(QWidget):
         self.hud_status.setProperty("state", "off")
         hud_layout.addWidget(self.hud_status)
 
+        self.guard_badge = QPushButton("Страж: ВЫКЛ")
+        self.guard_badge.setObjectName("hudGuard")
+        self.guard_badge.setFixedHeight(28)
+        self.guard_badge.setCursor(Qt.PointingHandCursor)
+        self.guard_badge.setFocusPolicy(Qt.NoFocus)
+        self.guard_badge.setIconSize(QSize(12, 12))
+        self.guard_badge.setToolTip("Страж подключения выключен. Нажмите, чтобы включить")
+        self.guard_badge.clicked.connect(self._on_hud_guard_clicked)
+        hud_layout.addWidget(self.guard_badge)
+
         hud_layout.addStretch(1)
 
         self.autostart_switch = AutostartSwitch(False)
@@ -375,6 +442,7 @@ class MainWindow(QWidget):
         divider = QFrame()
         divider.setFixedSize(1, 26)
         divider.setStyleSheet("background: rgba(255,255,255,28); border: none;")
+        self.hud_divider = divider
         hud_layout.addWidget(divider)
 
         self.telegram_dot = QLabel("●")
@@ -389,7 +457,7 @@ class MainWindow(QWidget):
         self.hud_tg_btn = QPushButton("ВКЛ")
         self.hud_tg_btn.setObjectName("hudTgBtn")
         self.hud_tg_btn.setProperty("state", "off")
-        self.hud_tg_btn.setFixedSize(50, 28)
+        self.hud_tg_btn.setFixedSize(46, 28)
         self.hud_tg_btn.setCursor(Qt.PointingHandCursor)
         self.hud_tg_btn.setFocusPolicy(Qt.NoFocus)
         self.hud_tg_btn.setToolTip("Быстрое подключение Telegram через локальный прокси tglock")
@@ -398,7 +466,7 @@ class MainWindow(QWidget):
 
         self.hud_gear_btn = QPushButton("⚙")
         self.hud_gear_btn.setObjectName("hudGear")
-        self.hud_gear_btn.setFixedSize(34, 34)
+        self.hud_gear_btn.setFixedSize(30, 30)
         self.hud_gear_btn.setCursor(Qt.PointingHandCursor)
         self.hud_gear_btn.setFocusPolicy(Qt.NoFocus)
         self.hud_gear_btn.setToolTip("Центр управления: Списки и Стратегии, Диагностика, Система")
@@ -471,6 +539,16 @@ class MainWindow(QWidget):
         bar_layout.addWidget(ping_frame)
         content.addWidget(bar)
 
+        # Всплывающая плашка уведомлений под HUD: не сжимает бейджи и не ломает
+        # раскладку верхней панели, даже если сообщение длинное.
+        self.hud_toast = QLabel("", page)
+        self.hud_toast.setObjectName("hudToast")
+        self.hud_toast.setAlignment(Qt.AlignCenter)
+        self.hud_toast.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.hud_toast.setVisible(False)
+        self._toast_text = ""
+        self._toast_error = False
+
         return page
 
     # ------------------------------------------------------- HUD / стратегии ---
@@ -481,7 +559,8 @@ class MainWindow(QWidget):
             label_text = self._elide_hud_text(label_text)
         self.hud_status.setText(label_text)
         self.hud_status.setProperty("state", state)
-        self.hud_status.setToolTip("Служба zapret: " + ("работает" if running else "остановлена"))
+        if text is None:
+            self.hud_status.setToolTip("Служба zapret: " + ("работает" if running else "остановлена"))
         self.hud_status.style().unpolish(self.hud_status)
         self.hud_status.style().polish(self.hud_status)
         self.hud_status.update()
@@ -543,6 +622,7 @@ class MainWindow(QWidget):
             self._visual["sidebar_collapsed"] = collapsed
             visuals.save_settings(dict(self._visual))
             log_event("Боковое меню " + ("свёрнуто" if collapsed else "развёрнуто"), "info")
+        QTimer.singleShot(260 if animate else 0, self._sync_hud_metrics)
 
     def show_page(self, index: int) -> None:
         if index < 0 or index >= self.stack.count():
@@ -554,9 +634,13 @@ class MainWindow(QWidget):
         self.title_bar.title_label.setText(self.NAV_ITEMS[index][0])
         if index == 1:
             self.presets_page.refresh()
-        elif index == 3:
+        elif index == 2:
+            self.routes_page.refresh()
+        elif index == 4:
             self.telegram_page.refresh_local_ip()
             self._update_telegram_indicator()
+        elif index == 5:
+            self._sync_hotkeys_page()
 
     def center_on_screen(self) -> None:
         screen = QApplication.primaryScreen()
@@ -564,26 +648,254 @@ class MainWindow(QWidget):
             geo = screen.availableGeometry()
             self.move(geo.center().x() - self.width() // 2, geo.center().y() - self.height() // 2)
 
+    # --------------------------------------------------- окно/масштабирование ---
+    def _is_window_expanded(self) -> bool:
+        return bool(self._custom_maximized or self.isMaximized() or self.isFullScreen())
+
+    def _sync_window_state_ui(self) -> None:
+        if hasattr(self, "title_bar") and hasattr(self.title_bar, "set_maximized"):
+            self.title_bar.set_maximized(self._is_window_expanded())
+
+    def _toggle_max_restore(self) -> None:
+        if self.isFullScreen():
+            self.showNormal()
+            if self._custom_maximized:
+                screen = self.screen() or QApplication.primaryScreen()
+                if screen is not None:
+                    self.setGeometry(screen.availableGeometry())
+        elif self._custom_maximized or self.isMaximized():
+            if self.isMaximized():
+                self.showNormal()
+            self._custom_maximized = False
+            if self._normal_geometry is not None:
+                self.setGeometry(self._normal_geometry)
+            self._normal_geometry = None
+        else:
+            if self.isMaximized():
+                self.showNormal()
+            self._normal_geometry = self.geometry()
+            screen = self.screen() or QApplication.primaryScreen()
+            if screen is not None:
+                self._custom_maximized = True
+                self.setGeometry(screen.availableGeometry())
+        QTimer.singleShot(0, self._sync_window_state_ui)
+        QTimer.singleShot(0, self._sync_hud_metrics)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # Защита от «застрявшей» полупрозрачности после анимации сворачивания в трей.
+        self.setWindowOpacity(1.0)
+        QTimer.singleShot(0, self._sync_window_state_ui)
+        QTimer.singleShot(0, self._sync_hud_metrics)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "hud_status"):
+            self._sync_hud_metrics()
+        self._place_toast()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            QTimer.singleShot(0, self._sync_window_state_ui)
+            QTimer.singleShot(0, self._sync_hud_metrics)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_F11:
+            if self.isFullScreen():
+                self.showNormal()
+                if self._custom_maximized:
+                    screen = self.screen() or QApplication.primaryScreen()
+                    if screen is not None:
+                        self.setGeometry(screen.availableGeometry())
+            else:
+                self.showFullScreen()
+            QTimer.singleShot(0, self._sync_window_state_ui)
+            QTimer.singleShot(0, self._sync_hud_metrics)
+            event.accept()
+            return
+        if event.key() == Qt.Key_Escape and self.isFullScreen():
+            self.showNormal()
+            if self._custom_maximized:
+                screen = self.screen() or QApplication.primaryScreen()
+                if screen is not None:
+                    self.setGeometry(screen.availableGeometry())
+            QTimer.singleShot(0, self._sync_window_state_ui)
+            QTimer.singleShot(0, self._sync_hud_metrics)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    @staticmethod
+    def _edges_cursor(edges: int):
+        if edges in (5, 10):  # left+top / right+bottom
+            return Qt.SizeFDiagCursor
+        if edges in (6, 9):   # right+top / left+bottom
+            return Qt.SizeBDiagCursor
+        if edges in (1, 2):
+            return Qt.SizeHorCursor
+        if edges in (4, 8):
+            return Qt.SizeVerCursor
+        return Qt.ArrowCursor
+
+    def _window_edges_at(self, pos: QPoint) -> int:
+        if self.isFullScreen():
+            return 0
+        rect = self.frameGeometry()
+        margin = 7
+        edges = 0
+        if pos.x() < rect.left() + margin:
+            edges |= 1
+        elif pos.x() >= rect.right() - margin + 1:
+            edges |= 2
+        if pos.y() < rect.top() + margin:
+            edges |= 4
+        elif pos.y() >= rect.bottom() - margin + 1:
+            edges |= 8
+        return edges
+
+    def _clear_edge_cursor(self) -> None:
+        if getattr(self, "_edge_cursor_active", False):
+            try:
+                QApplication.restoreOverrideCursor()
+            except Exception:  # noqa: BLE001
+                pass
+            self._edge_cursor_active = False
+
+    def _update_edge_hover(self, global_pos: QPoint) -> None:
+        """Курсор-стрелка растягивания у краёв и углов окна (без нативного NCHITTEST)."""
+        if not self.isVisible() or self.isMinimized():
+            self._clear_edge_cursor()
+            return
+        edges = self._window_edges_at(global_pos)
+        if not edges:
+            self._clear_edge_cursor()
+            return
+        shape = self._edges_cursor(edges)
+        if not getattr(self, "_edge_cursor_active", False):
+            QApplication.setOverrideCursor(shape)
+            self._edge_cursor_active = True
+        else:
+            cur = QApplication.overrideCursor()
+            if cur is None or cur.shape() != shape:
+                QApplication.changeOverrideCursor(shape)
+
+    def _start_manual_resize(self, edges: int, global_pos: QPoint) -> bool:
+        if not edges or self.isFullScreen():
+            return False
+        self._clear_edge_cursor()
+        self._resize_edges = edges
+        self._resize_start_pos = QPoint(global_pos)
+        self._resize_start_geom = QRect(self.geometry())
+        self._resize_manual = True
+        if self._custom_maximized:
+            self._custom_maximized = False
+            self._normal_geometry = None
+            self._sync_window_state_ui()
+        self.setCursor(self._edges_cursor(edges))
+        self.grabMouse()
+        return True
+
+    def mouseMoveEvent(self, event):
+        if self._resize_manual and self._resize_edges:
+            pos = event.globalPosition().toPoint()
+            delta = pos - self._resize_start_pos
+            g = QRect(self._resize_start_geom)
+            min_w = max(1, self.minimumWidth())
+            min_h = max(1, self.minimumHeight())
+            left, right, top, bottom = g.left(), g.right(), g.top(), g.bottom()
+            if self._resize_edges & 1:
+                left = min(right - min_w + 1, left + delta.x())
+            if self._resize_edges & 2:
+                right = max(left + min_w - 1, right + delta.x())
+            if self._resize_edges & 4:
+                top = min(bottom - min_h + 1, top + delta.y())
+            if self._resize_edges & 8:
+                bottom = max(top + min_h - 1, bottom + delta.y())
+            self.setGeometry(left, top, max(1, right - left + 1), max(1, bottom - top + 1))
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._resize_manual:
+            self._resize_manual = False
+            self._resize_edges = 0
+            self.releaseMouse()
+            self.unsetCursor()
+            self._sync_hud_metrics()
+            self._sync_window_state_ui()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def eventFilter(self, obj, event):
+        etype = event.type()
+        if obj in self._nav_buttons:
+            index = self._nav_buttons.index(obj)
+            if etype == QEvent.Type.Enter:
+                self._nav_hover[index] = True
+                self._refresh_nav_icons()
+            elif etype == QEvent.Type.Leave:
+                self._nav_hover[index] = False
+                self._refresh_nav_icons()
+            return super().eventFilter(obj, event)
+        if isinstance(obj, QWidget) and obj.window() is self:
+            if etype == QEvent.Type.MouseMove and hasattr(event, "globalPosition"):
+                if not self._resize_manual and not (event.buttons() & Qt.LeftButton):
+                    try:
+                        self._update_edge_hover(event.globalPosition().toPoint())
+                    except Exception:  # noqa: BLE001
+                        pass
+                return super().eventFilter(obj, event)
+            if etype == QEvent.Type.Leave and obj is self:
+                if not self._resize_manual:
+                    self._clear_edge_cursor()
+                return super().eventFilter(obj, event)
+            if etype == QEvent.Type.MouseButtonPress and hasattr(event, "button"):
+                try:
+                    if event.button() == Qt.LeftButton and not self._resize_manual:
+                        pos = event.globalPosition().toPoint()
+                        edges = self._window_edges_at(pos)
+                        if edges and self._start_manual_resize(edges, pos):
+                            event.accept()
+                            return True
+                except Exception:  # noqa: BLE001
+                    pass
+        return super().eventFilter(obj, event)
+
     # ---------------------------------------------------------------- трей ---
     def _setup_tray(self) -> None:
         if not QSystemTrayIcon.isSystemTrayAvailable():
             self._tray = None
             return
-        icon = QIcon(config.ICON_PATH) if os.path.isfile(config.ICON_PATH) else self.windowIcon()
-        tray = QSystemTrayIcon(icon, self)
+        tray = QSystemTrayIcon(self.windowIcon(), self)
         tray.setToolTip(config.APP_NAME)
 
         menu = QMenu(self)
-        act_open = menu.addAction("Открыть Zapret Control")
-        act_open.triggered.connect(self.show_from_tray)
-        act_toggle = menu.addAction("Включить / Выключить службу")
-        act_toggle.triggered.connect(self._on_toggle)
-        self._tray_strategy_menu = menu.addMenu("Стратегия")
-        self._rebuild_tray_strategy_menu()
-        act_diag = menu.addAction("Диагностика и Сеть")
-        act_diag.triggered.connect(self._open_diagnostics)
+        self._tray_title_action = menu.addAction(f"{config.APP_NAME} v{config.SHELL_VERSION}")
+        self._tray_title_action.setEnabled(False)
         menu.addSeparator()
-        act_quit = menu.addAction("Полный выход")
+        self._tray_status_action = menu.addAction("Статус: Выключен")
+        self._tray_status_action.setEnabled(False)
+        menu.addSeparator()
+        self._tray_toggle_action = menu.addAction("Включить / Выключить")
+        self._tray_toggle_action.triggered.connect(lambda _checked=False: self._on_toggle())
+        self._tray_strategy_menu = menu.addMenu("Выбор стратегии")
+        self._rebuild_tray_strategy_menu()
+        self._tray_autotune_action = menu.addAction("Запустить автонастройку")
+        self._tray_autotune_action.triggered.connect(lambda _checked=False: self._on_autotest())
+        self._tray_restart_action = menu.addAction("Перезапустить службу")
+        self._tray_restart_action.triggered.connect(lambda _checked=False: self._on_tray_restart())
+        self._tray_guard_action = menu.addAction("Страж подключения")
+        self._tray_guard_action.setCheckable(True)
+        self._tray_guard_action.triggered.connect(
+            lambda checked=False: self._on_connection_guard_changed(bool(checked))
+        )
+        menu.addSeparator()
+        act_open = menu.addAction("Открыть окно")
+        act_open.triggered.connect(self.show_from_tray)
+        act_quit = menu.addAction("Выход")
         act_quit.triggered.connect(self._real_quit)
 
         tray.setContextMenu(menu)
@@ -592,7 +904,51 @@ class MainWindow(QWidget):
 
         self._tray = tray
         self._tray_menu = menu
+        self._update_tray_icon()
+        self._sync_tray_actions()
+
+    def _update_tray_icon(self) -> None:
+        if self._tray is None:
+            return
+        try:
+            self._tray.setIcon(icons.tray_icon(bool(self._running), bool(self._autotest_running)))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _sync_tray_actions(self) -> None:
+        if self._tray_status_action is not None:
+            shown = self._active_profile if (self._running and self._active_profile) else self._selected_profile
+            label = bat_parser.strategy_label(shown, self._profiles) if shown else "—"
+            if self._running:
+                self._tray_status_action.setText(f"Статус: Активен ({label})")
+            else:
+                self._tray_status_action.setText("Статус: Выключен")
+        hotkeys_on = bool(self._visual.get("hotkeys_enabled", True))
+        if getattr(self, "_tray_toggle_action", None) is not None:
+            self._tray_toggle_action.setText(
+                f"Включить / Выключить  [{self._hotkey_label('toggle')}]"
+                if hotkeys_on else "Включить / Выключить"
+            )
+        if getattr(self, "_tray_restart_action", None) is not None:
+            self._tray_restart_action.setText(
+                f"Перезапустить службу  [{self._hotkey_label('restart')}]"
+                if hotkeys_on else "Перезапустить службу"
+            )
+        if self._tray_guard_action is not None:
+            self._tray_guard_action.blockSignals(True)
+            self._tray_guard_action.setChecked(bool(self._visual.get("connection_guard", False)))
+            self._tray_guard_action.blockSignals(False)
         self._sync_tray_strategy_menu()
+        if self._tray is not None:
+            shown = self._active_profile if (self._running and self._active_profile) else self._selected_profile
+            label = bat_parser.strategy_label(shown, self._profiles) if shown else "—"
+            tip = f"{config.APP_NAME} — " + (f"Активен ({label})" if self._running else "Выключен")
+            if hotkeys_on:
+                tip += (
+                    f"\n{self._hotkey_label('toggle')} — включить/выключить службу"
+                    f"\n{self._hotkey_label('restart')} — перезапустить профиль"
+                )
+            self._tray.setToolTip(tip)
 
     def _rebuild_tray_strategy_menu(self) -> None:
         submenu = self._tray_strategy_menu
@@ -600,8 +956,12 @@ class MainWindow(QWidget):
             return
         submenu.clear()
         labels = bat_parser.strategy_labels(self._profiles)
+        best = guard_history.best_profile()
         for name in self._profiles:
-            action = submenu.addAction(labels.get(name, name))
+            label = labels.get(name, name)
+            if best and name == best:
+                label = f"★ {label}"
+            action = submenu.addAction(label)
             action.setCheckable(True)
             action.setData(name)
             action.setToolTip(name)
@@ -615,13 +975,202 @@ class MainWindow(QWidget):
         submenu = self._tray_strategy_menu
         if submenu is None:
             return
+        current = self._active_profile if (self._running and self._active_profile) else self._selected_profile
         for action in submenu.actions():
             name = action.data()
             if name:
-                action.setChecked(name == self._selected_profile)
+                action.setChecked(name == current)
 
     def _on_tray_strategy_selected(self, name: str) -> None:
         self._switch_strategy(name, apply_if_running=True, notify=True)
+
+    def _on_tray_restart(self) -> None:
+        self._restart_current_profile("Трей")
+
+    def _notify_global(self, text: str, error: bool = False) -> None:
+        self._show_message(text, error=error)
+        if self._tray is not None:
+            icon = QSystemTrayIcon.MessageIcon.Warning if error else QSystemTrayIcon.MessageIcon.Information
+            self._tray.showMessage(config.APP_NAME, text, icon, 4500)
+
+    def _restart_current_profile(self, trigger: str = "Трей") -> None:
+        if self._busy:
+            if trigger.startswith("Горячая"):
+                self._notify_global("Горячая клавиша: приложение занято — повторите позже", error=True)
+            return
+        profile = self._active_profile or self._selected_profile
+        if not profile:
+            self._notify_global("Не выбран профиль для перезапуска", error=True)
+            return
+        bat = os.path.join(config.ROOT_DIR, profile)
+        if not os.path.isfile(bat):
+            self._notify_global(f"Файл профиля не найден: {profile}", error=True)
+            return
+        label = bat_parser.strategy_label(profile, self._profiles)
+        log_event(f"{trigger}: перезапуск службы · {label} ({profile})", "service")
+        self._run_task(
+            "Перезапуск службы…",
+            f"{trigger}: перезапускаю службу · {label}…",
+            lambda _p: services.install_and_start(bat),
+            on_success=lambda _r: self._after_restart(profile, label),
+            done_text=f"Служба перезапущена · {label}",
+        )
+
+    def _after_restart(self, profile: str, label: str) -> None:
+        self._after_start(profile)
+        text = f"Служба zapret перезапущена · {label}"
+        self._notify_global(text)
+        log_event(text, "service")
+
+    # ----------------------------------------------------- горячие клавиши ---
+    def _hotkey_sequences(self) -> dict:
+        """Актуальные комбинации из настроек («toggle» / «restart»)."""
+        seqs = {}
+        for action, key, default in (
+            ("toggle", "hotkey_toggle", hotkeys_mod.DEFAULT_TOGGLE_SEQUENCE),
+            ("restart", "hotkey_restart", hotkeys_mod.DEFAULT_RESTART_SEQUENCE),
+        ):
+            seq = hotkeys_mod.normalize_hotkey(self._visual.get(key, ""))
+            seqs[action] = seq or default
+        return seqs
+
+    def _hotkey_label(self, action: str) -> str:
+        if self._hotkeys is not None:
+            seq = self._hotkeys.sequence_for(action)
+            if seq:
+                return seq
+        return self._hotkey_sequences().get(action, "")
+
+    def _setup_hotkeys(self) -> None:
+        seqs = self._hotkey_sequences()
+        self._hotkeys = hotkeys_mod.GlobalHotkeyManager(
+            self,
+            toggle_sequence=seqs["toggle"],
+            restart_sequence=seqs["restart"],
+        )
+        app = QApplication.instance()
+        if app is not None:
+            self._hotkeys.attach(app)
+        self._hotkeys.toggle_requested.connect(self._on_hotkey_toggle)
+        self._hotkeys.restart_requested.connect(self._on_hotkey_restart)
+        self._apply_hotkeys_state(notify=False)
+
+    def _sync_hotkeys_page(self) -> None:
+        page = getattr(self, "hotkeys_page", None)
+        if page is None:
+            return
+        page.set_settings(dict(self._visual))
+        enabled = bool(self._visual.get("hotkeys_enabled", True))
+        errors = {}
+        if enabled and self._hotkeys is not None:
+            errors = self._hotkeys.errors()
+        page.set_registration_result(enabled, errors)
+
+    def _apply_hotkeys_state(self, notify: bool = False) -> None:
+        if self._hotkeys is None:
+            return
+        enabled = bool(self._visual.get("hotkeys_enabled", True))
+        seqs = self._hotkey_sequences()
+        errors = {}
+        if enabled:
+            ok = self._hotkeys.enable(
+                int(self.winId()),
+                toggle_sequence=seqs["toggle"],
+                restart_sequence=seqs["restart"],
+            )
+            errors = self._hotkeys.errors()
+            if ok:
+                self._hotkey_status_text = (
+                    f"Активны: {seqs['toggle']} — включить/выключить службу, "
+                    f"{seqs['restart']} — перезапустить текущий профиль"
+                )
+                self._hotkey_status_error = False
+            else:
+                self._hotkey_status_text = (
+                    "Не удалось зарегистрировать горячие клавиши: " + (self._hotkeys.last_error or "ошибка")
+                )
+                self._hotkey_status_error = True
+        else:
+            self._hotkeys.disable()
+            self._hotkey_status_text = "Глобальные горячие клавиши выключены"
+            self._hotkey_status_error = False
+        page = getattr(self, "hotkeys_page", None)
+        if page is not None:
+            page.set_settings(dict(self._visual))
+            page.set_registration_result(enabled, errors)
+        if self._tray is not None:
+            self._sync_tray_actions()
+        if notify:
+            log_event(self._hotkey_status_text, "warn" if self._hotkey_status_error else "info")
+            self._show_message(
+                "Горячие клавиши: " + ("включены" if enabled and not self._hotkey_status_error else ("ошибка регистрации" if enabled else "выключены")),
+                error=bool(enabled and self._hotkey_status_error),
+            )
+
+    def _on_hotkeys_settings_changed(self, data: dict) -> None:
+        """Пользователь изменил комбинации/переключатель на вкладке «Клавиши»."""
+        data = dict(data or {})
+        enabled = bool(data.get("hotkeys_enabled", True))
+        toggle_seq = hotkeys_mod.normalize_hotkey(data.get("hotkey_toggle", "")) or hotkeys_mod.DEFAULT_TOGGLE_SEQUENCE
+        restart_seq = hotkeys_mod.normalize_hotkey(data.get("hotkey_restart", "")) or hotkeys_mod.DEFAULT_RESTART_SEQUENCE
+        fresh = visuals.load_settings()
+        self._visual = dict(fresh)
+        self._visual["hotkeys_enabled"] = enabled
+        self._visual["hotkey_toggle"] = toggle_seq
+        self._visual["hotkey_restart"] = restart_seq
+        visuals.save_settings(dict(self._visual))
+        self._apply_hotkeys_state(notify=True)
+
+    def _on_hotkey_toggle(self) -> None:
+        combo = self._hotkey_label("toggle")
+        sound_manager.play("click")
+        if self._busy:
+            self._notify_global("Горячая клавиша: приложение занято — повторите позже", error=True)
+            return
+        if self._running:
+            log_event(f"Горячая клавиша {combo}: остановка службы zapret", "service")
+            self._run_task(
+                "Остановка службы…",
+                f"{combo}: останавливаю службу zapret…",
+                lambda _p: services.stop_and_delete(),
+                on_success=lambda _r: self._after_hotkey_toggle(False),
+                done_text="",
+            )
+            return
+        profile = self._selected_profile
+        if not profile:
+            self._notify_global("Горячая клавиша: не выбран профиль", error=True)
+            return
+        bat = os.path.join(config.ROOT_DIR, profile)
+        if not os.path.isfile(bat):
+            self._notify_global(f"Горячая клавиша: файл профиля не найден ({profile})", error=True)
+            return
+        label = bat_parser.strategy_label(profile, self._profiles)
+        log_event(f"Горячая клавиша {combo}: запуск службы · {label}", "service")
+        self._run_task(
+            "Запуск службы…",
+            f"{combo}: запускаю службу · {label}…",
+            lambda _p: services.install_and_start(bat),
+            on_success=lambda _r: self._after_hotkey_toggle(True, profile),
+            done_text="",
+        )
+
+    def _after_hotkey_toggle(self, running: bool, profile: str = "") -> None:
+        if running:
+            self._after_start(profile)
+            label = bat_parser.strategy_label(profile, self._profiles)
+            text = f"Служба zapret включена · {label}"
+        else:
+            self._active_profile = ""
+            self._apply_state(False, initial=True)
+            sound_manager.play("power_off")
+            text = "Служба zapret выключена"
+        self._notify_global(text)
+        log_event(text, "service")
+
+    def _on_hotkey_restart(self) -> None:
+        sound_manager.play("click")
+        self._restart_current_profile(f"Горячая клавиша {self._hotkey_label('restart')}")
 
     def _on_tray_activated(self, reason) -> None:
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
@@ -663,7 +1212,7 @@ class MainWindow(QWidget):
             self._tray_notified = True
             self._tray.showMessage(
                 config.APP_NAME,
-                "Zapret Control свернут в трей и продолжает работу",
+                f"{config.APP_NAME} свернут в трей и продолжает работу",
                 QSystemTrayIcon.MessageIcon.Information,
                 3500,
             )
@@ -676,7 +1225,7 @@ class MainWindow(QWidget):
 
     def _open_diagnostics(self) -> None:
         self.show_from_tray()
-        self._open_control_center(1)
+        self._open_control_center(0)
 
     # -------------------------------------------------------------- helpers ---
     def _initial_profile(self) -> str:
@@ -691,8 +1240,8 @@ class MainWindow(QWidget):
         self._profiles = config.find_profiles()
         if self._selected_profile not in self._profiles:
             self._selected_profile = self._initial_profile()
-        if self._control_center is not None:
-            self._control_center.set_profiles(self._profiles, self._selected_profile)
+        if hasattr(self, "routes_page"):
+            self.routes_page.set_profiles(self._profiles, self._selected_profile)
         self._rebuild_tray_strategy_menu()
         self._update_sub_label()
 
@@ -700,14 +1249,41 @@ class MainWindow(QWidget):
         self._workers.append(worker)
         worker.finished.connect(lambda w=worker: self._workers.remove(w) if w in self._workers else None)
 
+    def _flush_uptime(self) -> None:
+        if self._uptime_started_at is not None and self._uptime_profile:
+            elapsed = max(0.0, time.monotonic() - self._uptime_started_at)
+            guard_history.add_uptime(self._uptime_profile, elapsed)
+        self._uptime_started_at = None
+
+    def _record_service_state(self, was_running: bool, running: bool) -> None:
+        if running and not was_running:
+            profile = self._active_profile or self._selected_profile
+            label = bat_parser.strategy_label(profile, self._profiles) if profile else "—"
+            guard_history.add_event("service_on", f"Служба zapret включена · {label}", profile=profile)
+            self._uptime_profile = profile
+            self._uptime_started_at = time.monotonic()
+        elif not running and was_running:
+            self._flush_uptime()
+            guard_history.add_event("service_off", "Служба zapret выключена")
+            self._uptime_profile = ""
+        elif running and was_running and self._active_profile and self._uptime_profile and self._active_profile != self._uptime_profile:
+            self._flush_uptime()
+            self._uptime_profile = self._active_profile
+            self._uptime_started_at = time.monotonic()
+
     def _apply_state(self, running: bool, initial: bool = False) -> None:
         if not initial and running == self._running:
             self._update_sub_label()
             return
+        was_running = self._running
         self._running = running
+        self._record_service_state(was_running, running)
         self.power_btn.set_running(running)
         self._set_hud_status(running)
         self._update_sub_label()
+        if self._tray is not None:
+            self._update_tray_icon()
+            self._sync_tray_actions()
 
     def _update_sub_label(self) -> None:
         shown = self._active_profile if (self._running and self._active_profile) else self._selected_profile
@@ -715,48 +1291,121 @@ class MainWindow(QWidget):
         original = bat_parser.strategy_original(shown, self._profiles) if shown else ""
         if hasattr(self, "strategy_badge"):
             self.strategy_badge.setText(label)
+            self.strategy_badge.ensurePolished()
+            fm = QFontMetrics(self.strategy_badge.font())
+            self.strategy_badge.setMinimumWidth(fm.horizontalAdvance(label) + 22)
             self.strategy_badge.setToolTip(
                 f"Активная стратегия: {label} ({original})" if shown else "Стратегия не выбрана"
             )
+            self._sync_hud_metrics()
 
     def _sync_hud_metrics(self) -> None:
-        """Зафиксировать ширину бейджа статуса, чтобы длинные сообщения не сдвигали HUD."""
+        """Зафиксировать ширину бейджа статуса и не дать HUD переполниться."""
         if not hasattr(self, "hud_status"):
             return
         self.hud_status.ensurePolished()
         fm = QFontMetrics(self.hud_status.font())
         candidates = ("● Остановлена", "● Работает", "● Выполняется…")
         text_w = max(fm.horizontalAdvance(t) for t in candidates)
-        width = max(108, text_w + 26)
+        width = max(94, text_w + 18)
         # Не даём бейджу разрастаться сверх разумного даже при крупном шрифте.
-        width = min(width, 150)
+        width = min(width, 132)
         self.hud_status.setFixedWidth(width)
         self.hud_status.updateGeometry()
+
+        # Подпись Telegram оставляем только если в HUD реально хватает места
+        # (сумма ширин всех элементов + отступы не должна превышать ширину HUD).
+        if hasattr(self, "telegram_hud_label"):
+            hud = self.hud_status.parentWidget()
+            if hud is not None and hud.layout() is not None:
+                layout = hud.layout()
+                available = hud.width()
+                spacing = layout.spacing()
+                margins = layout.contentsMargins()
+                inset = margins.left() + margins.right()
+                items = [self.strategy_badge, self.hud_status, self.guard_badge,
+                         self.autostart_switch, self.hud_divider, self.telegram_dot,
+                         self.hud_tg_btn, self.hud_gear_btn]
+                base = sum(self._hud_item_width(it) for it in items) + spacing * (len(items) - 1) + inset
+                label_w = self.telegram_hud_label.sizeHint().width()
+                show_label = available >= base + label_w + spacing
+                if self.telegram_hud_label.isVisible() != show_label:
+                    self.telegram_hud_label.setVisible(show_label)
+                    layout.activate()
+                self.telegram_hud_label.setToolTip(
+                    "Локальный прокси Telegram" if show_label
+                    else "Telegram (точка — статус прокси)"
+                )
+        self._place_toast()
+
+    @staticmethod
+    def _hud_item_width(widget) -> int:
+        """Реальная ширина элемента HUD с учётом фиксированных размеров."""
+        widths = [widget.sizeHint().width(), widget.minimumSizeHint().width()]
+        min_w, max_w = widget.minimumWidth(), widget.maximumWidth()
+        if 0 < min_w == max_w:
+            widths.append(min_w)
+        elif min_w > 0:
+            widths.append(min_w)
+        if max_w < 16777215:
+            widths.append(max_w)
+        return max(0, max(widths))
 
     def _elide_hud_text(self, text: str) -> str:
         self.hud_status.ensurePolished()
         fm = QFontMetrics(self.hud_status.font())
-        avail = max(24, self.hud_status.width() - 24)
+        avail = max(24, self.hud_status.width() - 16)
         return fm.elidedText(text, Qt.ElideRight, avail)
 
+    # ---------------------------------------------------- плашка уведомлений ---
+    def _place_toast(self) -> None:
+        """Разместить плашку уведомления по центру под HUD (без сдвига HUD)."""
+        toast = getattr(self, "hud_toast", None)
+        if toast is None or not hasattr(self, "home_page"):
+            return
+        page = self.home_page
+        text = self._toast_text or ""
+        if not text:
+            return
+        max_w = max(160, page.width() - 44)
+        toast.ensurePolished()
+        fm = QFontMetrics(toast.font())
+        shown = fm.elidedText(text, Qt.ElideRight, max_w - 28)
+        toast.setText(shown)
+        h = 32
+        w = min(max_w, fm.horizontalAdvance(shown) + 28)
+        x = (page.width() - w) // 2
+        y = 57 + 6  # сразу под HUD-панелью (HUD 58 px + верхний отступ 6 px)
+        toast.setGeometry(x, y, w, h)
+        toast.raise_()
+
     def _show_message(self, text: str, error: bool = False) -> None:
-        """Короткое всплывающее уведомление в HUD (под персонажем текста нет)."""
+        """Короткое уведомление в отдельной плашке под HUD (HUD-бейджи не трогаем)."""
         self._message_token += 1
         token = self._message_token
         full = " ".join(str(text or "").split())
-        self.hud_status.setText(self._elide_hud_text("● " + full))
-        state = "off" if error else ("on" if self._running else "off")
-        self.hud_status.setProperty("state", state)
-        self.hud_status.setToolTip(full)
-        self.hud_status.style().unpolish(self.hud_status)
-        self.hud_status.style().polish(self.hud_status)
-        self.hud_status.update()
+        self._toast_text = full
+        self._toast_error = bool(error)
+        toast = getattr(self, "hud_toast", None)
+        if toast is not None:
+            toast.setProperty("state", "error" if error else "info")
+            toast.style().unpolish(toast)
+            toast.style().polish(toast)
+            toast.setToolTip(full)
+            self._place_toast()
+            toast.setVisible(True)
+            toast.raise_()
         if not error:
             QTimer.singleShot(7000, lambda: self._clear_message(token))
 
     def _clear_message(self, token: int) -> None:
-        if token == self._message_token and not self._busy:
-            self._set_hud_status(self._running)
+        if token == self._message_token:
+            self._toast_text = ""
+            toast = getattr(self, "hud_toast", None)
+            if toast is not None:
+                toast.setVisible(False)
+            if not self._busy:
+                self._set_hud_status(self._running)
 
     def _notify(self, text: str, error: bool = False) -> None:
         """Показать сообщение на домашней странице и в трее (если окно скрыто)."""
@@ -864,6 +1513,236 @@ class MainWindow(QWidget):
             on_success=lambda _r: None,
             done_text="Watchdog: служба zapret перезапущена",
         )
+
+    # ---------------------------------------------------- страж подключения ---
+    def _guard_interval_minutes(self) -> int:
+        try:
+            minutes = int(self._visual.get("connection_guard_interval_min", 30))
+        except (TypeError, ValueError):
+            minutes = 30
+        return max(1, min(1440, minutes))
+
+    def _apply_guard_timer_state(self) -> None:
+        """Запустить/остановить таймер Стража, не сбрасывая его без нужды."""
+        timer = getattr(self, "_guard_timer", None)
+        if timer is None:
+            return
+        enabled = bool(self._visual.get("connection_guard", False))
+        interval = self._guard_interval_minutes() * 60 * 1000
+        if not enabled:
+            timer.stop()
+            return
+        if timer.isActive() and timer.interval() == interval:
+            return
+        timer.stop()
+        timer.setInterval(interval)
+        timer.start()
+
+    def _update_guard_indicator(self) -> None:
+        badge = getattr(self, "guard_badge", None)
+        if badge is None:
+            return
+        enabled = bool(self._visual.get("connection_guard", False))
+        minutes = self._guard_interval_minutes()
+        text = "Страж: ВКЛ" if enabled else "Страж: ВЫКЛ"
+        color = "#00E676" if enabled else theme.MUTED
+        badge.setText(text)
+        badge.setIcon(icons.icon("shield", color, 12))
+        badge.setProperty("state", "on" if enabled else "off")
+        if enabled:
+            badge.setToolTip(
+                f"Страж подключения включён: проверка каждые {minutes} мин. "
+                "Нажмите, чтобы выключить"
+            )
+        else:
+            badge.setToolTip("Страж подключения выключен. Нажмите, чтобы включить")
+        badge.style().unpolish(badge)
+        badge.style().polish(badge)
+        badge.update()
+
+    def _on_hud_guard_clicked(self) -> None:
+        self._on_connection_guard_changed(not self._visual.get("connection_guard", False))
+
+    def _on_connection_guard_changed(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        self._visual["connection_guard"] = enabled
+        self._visual.setdefault("connection_guard_interval_min", 30)
+        visuals.save_settings(dict(self._visual))
+        self._apply_guard_timer_state()
+        self._update_guard_indicator()
+        if self._control_center is not None:
+            try:
+                self._control_center.set_connection_guard(enabled)
+            except RuntimeError:
+                self._control_center = None
+        if self._tray is not None:
+            self._sync_tray_actions()
+        msg = "Страж подключения: " + ("включён" if enabled else "выключен")
+        log_event(msg, "info")
+        self._show_message(msg)
+
+    def _on_guard_timer_timeout(self) -> None:
+        if not self._visual.get("connection_guard", False):
+            return
+        if self._guard_checking:
+            return
+        # Автоматический цикл пропускается, если пользователь выключил службу
+        # или приложение занято автоподбором/сменой профиля.
+        if self._busy or self._autotest_running or not self._running:
+            return
+        self._start_guard_check(manual=False)
+
+    def _on_guard_check_now(self) -> None:
+        if self._guard_checking:
+            msg = "Страж подключения: проверка уже выполняется…"
+            self._set_guard_dialog_state(False, msg, False)
+            return
+        if self._busy:
+            msg = "Страж подключения: приложение занято — повторите проверку позже"
+            self._set_guard_dialog_state(False, msg, True)
+            self._notify_guard(msg, error=True, force_tray=True)
+            return
+        self._set_guard_dialog_state(True, "Страж: проверка базового интернета…")
+        self._start_guard_check(manual=True)
+
+    def _start_guard_check(self, manual: bool = False) -> bool:
+        if self._guard_checking:
+            return False
+        if manual:
+            if self._busy:
+                return False
+        else:
+            if not self._visual.get("connection_guard", False):
+                return False
+            if self._busy or not self._running:
+                return False
+        self._guard_checking = True
+        self._guard_manual = bool(manual)
+        cancel_event = threading.Event()
+        self._guard_cancel = cancel_event
+
+        def job(progress):
+            return connection_guard.run_guard_check(
+                progress=progress, cancel_event=cancel_event
+            )
+
+        worker = Worker(job, self)
+        worker.progress.connect(lambda msg, m=bool(manual): self._on_guard_progress(msg, m))
+        worker.succeeded.connect(lambda result, m=bool(manual): self._on_guard_result(result, m))
+        worker.failed.connect(lambda msg, m=bool(manual): self._on_guard_failed(msg, m))
+        worker.finished.connect(self._on_guard_worker_finished)
+        self._guard_check_worker = worker
+        self._track(worker)
+        log_event(
+            "Страж подключения: проверка запущена"
+            + (" вручную" if manual else " по таймеру"),
+            "info",
+        )
+        worker.start()
+        return True
+
+    def _on_guard_progress(self, message: str, manual: bool) -> None:
+        if manual and message:
+            self._set_guard_dialog_state(True, str(message))
+
+    def _set_guard_dialog_state(self, busy: bool, text: str = "", error: bool = False) -> None:
+        if self._control_center is None:
+            return
+        try:
+            self._control_center.set_guard_check_state(busy, text, error)
+        except RuntimeError:
+            self._control_center = None
+
+    def _notify_guard(self, text: str, error: bool = False, force_tray: bool = False) -> None:
+        self._show_message(text, error=error)
+        if self._tray is not None and (force_tray or not self.isVisible()):
+            icon = (
+                QSystemTrayIcon.MessageIcon.Warning
+                if error
+                else QSystemTrayIcon.MessageIcon.Information
+            )
+            self._tray.showMessage(config.APP_NAME, text, icon, 5000)
+
+    def _on_guard_result(self, result, manual: bool) -> None:
+        result = result if isinstance(result, dict) else {}
+        status = result.get("status") or ""
+        if status == "ok":
+            profile = self._active_profile or self._selected_profile
+            if profile:
+                guard_history.record_guard_ok(profile)
+                self._rebuild_tray_strategy_menu()
+                if hasattr(self, "routes_page"):
+                    self.routes_page.set_profiles(self._profiles, self._selected_profile)
+            log_event("Страж подключения: сервисы доступны, смена профиля не требуется", "diag")
+            if manual:
+                text = "Страж подключения: сервисы доступны, смена профиля не требуется"
+                self._set_guard_dialog_state(False, text, False)
+                self._notify_guard(text, error=False, force_tray=True)
+                sound_manager.play("success")
+            return
+        if status == "no_internet":
+            log_event("Страж подключения: базовый интернет отсутствует — проверка пропущена", "warn")
+            if manual:
+                text = "Страж подключения: базовый интернет недоступен — проверка пропущена"
+                self._set_guard_dialog_state(False, text, True)
+                self._notify_guard(text, error=True, force_tray=True)
+            return
+        if status == "cancelled":
+            log_event("Страж подключения: проверка отменена", "info")
+            if manual:
+                self._set_guard_dialog_state(False, "Страж подключения: проверка отменена", False)
+            return
+        if status == "blocked":
+            text = "Страж подключения: потерян доступ к сервисам, запускаю автоподбор..."
+            log_event("Страж подключения: потерян доступ к сервисам — запуск автоподбора", "warn")
+            services_info = result.get("services") or result.get("first") or {}
+            down = [name for name, ms in services_info.items() if ms is None]
+            if not down:
+                down = [name for name, _urls in connection_guard.GUARD_SERVICES]
+            down_text = ", ".join(down)
+            profile = self._active_profile or self._selected_profile
+            if profile:
+                guard_history.record_failure(profile, f"Недоступны: {down_text}")
+            guard_history.add_event(
+                "guard_trigger",
+                f"Страж: потерян доступ к сервисам ({down_text}) — запускаю автоподбор",
+                profile=profile,
+                services=down,
+            )
+            self._pending_guard_trigger = {"services": down, "profile": profile}
+            if manual:
+                self._set_guard_dialog_state(False, text, True)
+            if self._busy:
+                self._pending_guard_trigger = None
+                msg = "Страж подключения: приложение занято — автоподбор пропущен"
+                log_event(msg, "warn")
+                if manual:
+                    self._set_guard_dialog_state(False, msg, True)
+                    self._notify_guard(msg, error=True, force_tray=True)
+                return
+            self._notify_guard(text, error=True, force_tray=True)
+            sound_manager.play("alert")
+            QTimer.singleShot(0, self._on_autotest)
+            return
+        log_event(f"Страж подключения: неизвестный результат проверки: {status}", "error")
+        if manual:
+            text = "Страж подключения: не удалось завершить проверку"
+            self._set_guard_dialog_state(False, text, True)
+            self._notify_guard(text, error=True, force_tray=True)
+
+    def _on_guard_failed(self, message: str, manual: bool) -> None:
+        log_event(f"Страж подключения: ошибка проверки: {message}", "error")
+        sound_manager.play("alert")
+        if manual:
+            text = f"Страж подключения: ошибка проверки — {message}"
+            self._set_guard_dialog_state(False, text, True)
+            self._notify_guard(text, error=True, force_tray=True)
+
+    def _on_guard_worker_finished(self) -> None:
+        self._guard_checking = False
+        self._guard_manual = False
+        self._guard_check_worker = None
+        self._guard_cancel = None
 
     def _update_telegram_indicator(self) -> None:
         if not hasattr(self, "telegram_dot"):
@@ -1040,7 +1919,7 @@ class MainWindow(QWidget):
                 "Остановка службы…",
                 "Останавливаю и удаляю службу zapret…",
                 lambda _p: services.stop_and_delete(),
-                on_success=lambda _r: self._apply_state(False, initial=True),
+                on_success=lambda _r: self._after_stop(),
                 done_text="Служба остановлена",
             )
             return
@@ -1066,17 +1945,25 @@ class MainWindow(QWidget):
     def _after_start(self, profile: str) -> None:
         self._active_profile = profile
         self._apply_state(True, initial=True)
+        sound_manager.play("power_on")
+
+    def _after_stop(self) -> None:
+        self._apply_state(False, initial=True)
+        sound_manager.play("power_off")
 
     def _on_profile_changed(self, name: str) -> None:
         if not name:
             return
+        changed = name != self._selected_profile
         self._selected_profile = name
         self._settings.setValue("profile", name)
-        if self._control_center is not None:
-            self._control_center.lists_page.set_selected_profile(name)
+        if hasattr(self, "routes_page"):
+            self.routes_page.set_selected_profile(name)
         self._sync_tray_strategy_menu()
         self._update_sub_label()
         label = bat_parser.strategy_label(name, self._profiles)
+        if changed:
+            guard_history.add_event("strategy_change", f"Ручная смена стратегии: {label}", profile=name)
         log_event(f"Выбрана стратегия: {label} ({name})", "info")
         if self._running and not self._busy and self._active_profile and name != self._active_profile:
             self._show_message(f"{label}: применится при переключении или следующем включении службы")
@@ -1086,8 +1973,9 @@ class MainWindow(QWidget):
             return
         if name != self._selected_profile:
             self._on_profile_changed(name)
-        if self._control_center is not None:
-            self._control_center.set_selected_profile(name)
+            sound_manager.play("click")
+        if hasattr(self, "routes_page"):
+            self.routes_page.set_selected_profile(name)
         if not (apply_if_running and self._running and not self._busy):
             if notify:
                 label = bat_parser.strategy_label(name, self._profiles)
@@ -1154,6 +2042,10 @@ class MainWindow(QWidget):
         if self._busy:
             return
         log_event("Автонастройка запущена", "info")
+        self._autotune_trigger = "guard" if self._pending_guard_trigger else "manual"
+        self._autotest_running = True
+        if self._tray is not None:
+            self._update_tray_icon()
         self._autotest_percent = 0
         self.autotest_progress.reset()
         self._animate_autotest_bar(True)
@@ -1199,13 +2091,23 @@ class MainWindow(QWidget):
             self._set_autotest_percent(pct)
 
     def _on_autotest_failed(self, message: str) -> None:
+        self._autotest_running = False
         self._set_busy(False)
+        if self._pending_guard_trigger:
+            guard_history.add_event("guard_autotune_failed", f"Страж: автоподбор не удался — {message}")
+            self._pending_guard_trigger = None
+        self._autotune_trigger = ""
+        if self._tray is not None:
+            self._update_tray_icon()
+            self._sync_tray_actions()
         self._notify(f"Автонастройка не удалась: {message}", error=True)
+        sound_manager.play("alert")
         log_event(f"Автонастройка не удалась: {message}", "error")
         QTimer.singleShot(700, lambda: self._animate_autotest_bar(False))
         self._poll_status()
 
     def _on_autotest_success(self, result) -> None:
+        self._autotest_running = False
         self._set_busy(False)
         self._set_autotest_percent(100)
         QTimer.singleShot(900, lambda: self._animate_autotest_bar(False))
@@ -1213,8 +2115,8 @@ class MainWindow(QWidget):
         self._reload_profiles()
         if profile and profile in self._profiles:
             self._selected_profile = profile
-            if self._control_center is not None:
-                self._control_center.set_selected_profile(profile)
+            if hasattr(self, "routes_page"):
+                self.routes_page.set_selected_profile(profile)
             self._settings.setValue("profile", profile)
             self._sync_tray_strategy_menu()
         self._active_profile = profile
@@ -1222,10 +2124,24 @@ class MainWindow(QWidget):
         detail = f" · {ok} OK" if ok is not None else ""
         source = " (встроенный тестер)" if result.get("fallback") else ""
         label = bat_parser.strategy_label(profile, self._profiles) if profile else "—"
+        if self._autotune_trigger == "guard" and self._pending_guard_trigger:
+            prev_services = ", ".join(self._pending_guard_trigger.get("services") or [])
+            guard_history.add_event(
+                "guard_switch",
+                f"Страж: автоподбор переключил стратегию на {label}"
+                + (f" (упали: {prev_services})" if prev_services else ""),
+                profile=profile,
+                services=self._pending_guard_trigger.get("services") or [],
+            )
+            self._pending_guard_trigger = None
+        self._autotune_trigger = ""
         text = f"Автонастройка: лучшая {label}{detail}{source}"
         self._apply_state(True, initial=True)
+        sound_manager.play("success")
         self._notify(text)
         log_event(f"Автонастройка завершена: лучшая {label} ({profile}){detail}{source}", "ok")
+        if hasattr(self, "routes_page"):
+            self.routes_page.refresh()
         self._poll_status()
 
     # --------------------------------------------------- два канала обновлений ---
@@ -1418,16 +2334,16 @@ class MainWindow(QWidget):
             return
         if self._control_center is None:
             dialog = ControlCenterDialog(self._visual, self._profiles, self._selected_profile, self)
-            dialog.profile_selected.connect(self._on_profile_changed)
             dialog.settings_applied.connect(self._on_control_center_applied)
             dialog.settings_restored.connect(self._on_settings_restored)
             dialog.autostart_changed.connect(self._on_dialog_autostart_changed)
             dialog.minimized_changed.connect(self._on_dialog_minimized_changed)
             dialog.watchdog_changed.connect(self._on_watchdog_changed)
+            dialog.connection_guard_changed.connect(self._on_connection_guard_changed)
+            dialog.guard_check_requested.connect(self._on_guard_check_now)
             self._control_center = dialog
         else:
             dialog = self._control_center
-            dialog.set_profiles(self._profiles, self._selected_profile)
             dialog.set_theme(self._theme_id, self._animated, self._accent, self._visual)
         dialog.show_tab(tab_index)
         dialog.exec()
@@ -1435,7 +2351,7 @@ class MainWindow(QWidget):
             self._real_quit()
 
     def _open_system_settings(self) -> None:
-        self._open_control_center(2)
+        self._open_control_center(1)
 
     def _on_control_center_applied(self) -> None:
         self._poll_status()
@@ -1459,6 +2375,8 @@ class MainWindow(QWidget):
         data["sidebar_collapsed"] = collapsed
         self._apply_visual_data(data, save=False)
         self.visual_page.set_data(dict(self._visual))
+        if hasattr(self, "routes_page"):
+            self.routes_page.refresh()
         self._poll_status()
         log_event("Настройки восстановлены из ZIP-архива", "ok")
 
@@ -1489,14 +2407,25 @@ class MainWindow(QWidget):
         collapsed = self._visual.get("sidebar_collapsed", self._sidebar_collapsed)
         minimized = self._visual.get("minimized", True)
         watchdog = self._visual.get("watchdog", False)
+        connection_guard = self._visual.get("connection_guard", False)
+        guard_interval = self._visual.get("connection_guard_interval_min", 30)
+        hotkeys_enabled = self._visual.get("hotkeys_enabled", True)
         merged = dict(data)
         merged["sidebar_collapsed"] = collapsed
         merged["minimized"] = minimized
         merged.setdefault("watchdog", watchdog)
+        merged.setdefault("connection_guard", connection_guard)
+        merged.setdefault("connection_guard_interval_min", guard_interval)
+        merged.setdefault("hotkeys_enabled", hotkeys_enabled)
+        merged.setdefault("hotkey_toggle", self._visual.get("hotkey_toggle", hotkeys_mod.DEFAULT_TOGGLE_SEQUENCE))
+        merged.setdefault("hotkey_restart", self._visual.get("hotkey_restart", hotkeys_mod.DEFAULT_RESTART_SEQUENCE))
         self._apply_visual_data(merged, save=False)
 
     def _apply_visual_data(self, data: dict, save: bool = False) -> None:
         self._visual = dict(data)
+        sound_manager.set_enabled(
+            bool(data.get("sounds_enabled", getattr(config, "DEFAULT_SOUNDS_ENABLED", True)))
+        )
         self._theme_id = data.get("theme", visuals.DEFAULT_THEME)
         self._animated = bool(data.get("animated", True))
         self._accent = data.get("accent", "") or ""
@@ -1517,6 +2446,15 @@ class MainWindow(QWidget):
         self._sync_hud_metrics()
         if hasattr(self, "presets_page"):
             self.presets_page.update_accent(colors["accent"])
+        if hasattr(self, "guard_badge"):
+            self._update_guard_indicator()
+        if self._guard_timer is not None:
+            self._apply_guard_timer_state()
+        if self._hotkeys is not None:
+            self._apply_hotkeys_state(notify=False)
+        if self._tray is not None:
+            self._sync_tray_actions()
+            self._update_tray_icon()
         if self._control_center is not None:
             self._control_center.set_theme(self._theme_id, self._animated, self._accent, self._visual)
 
@@ -1529,11 +2467,26 @@ class MainWindow(QWidget):
         if hasattr(self, "telegram_page"):
             self.telegram_page.manager.stop()
 
+    def _remove_app_event_filter(self) -> None:
+        if getattr(self, "_app_event_filter_installed", False):
+            app = QApplication.instance()
+            if app is not None:
+                app.removeEventFilter(self)
+            self._app_event_filter_installed = False
+
     def _real_quit(self) -> None:
         """Полный выход из программы (только пункт меню трея «Полный выход»)."""
         self._allow_close = True
+        self._remove_app_event_filter()
+        self._flush_uptime()
         self._poll_timer.stop()
         self._ping_timer.stop()
+        if self._guard_timer is not None:
+            self._guard_timer.stop()
+        if self._guard_cancel is not None:
+            self._guard_cancel.set()
+        if self._hotkeys is not None:
+            self._hotkeys.detach()
         self._stop_telegram()
         if self._tray is not None:
             self._tray.hide()
@@ -1542,10 +2495,12 @@ class MainWindow(QWidget):
 
     def closeEvent(self, event):
         if self._allow_close:
+            self._remove_app_event_filter()
             self._stop_telegram()
             event.accept()
             return
         if self._tray is None:
+            self._remove_app_event_filter()
             self._stop_telegram()
             event.accept()
             QApplication.quit()

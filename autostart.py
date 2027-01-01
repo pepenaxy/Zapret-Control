@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Автозапуск Zapret Control с Windows через Планировщик заданий (schtasks).
+"""Автозапуск Apex с Windows через Планировщик заданий (schtasks).
 
 Задача выполняется при входе пользователя в систему с /RL HIGHEST:
 приложение стартует от имени администратора без запроса UAC.
@@ -11,7 +11,9 @@ import sys
 
 import config
 
-TASK_NAME = "ZapretControlAutostart"
+TASK_NAME = "ApexAutostart"
+# Задачи прежнего имени оболочки: удаляются при включении/выключении автозапуска.
+LEGACY_TASK_NAMES = ("ZapretControlAutostart",)
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
 
@@ -47,21 +49,36 @@ def _out(res: subprocess.CompletedProcess) -> str:
 
 
 def task_command(minimized: bool = True) -> str:
-    """Команда запуска для задачи планировщика (pythonw без консоли).
+    """Команда запуска для задачи планировщика.
 
-    Всегда передаёт --autostart (умный старт с Автонастройкой) и дополнительно
-    --minimized, если включено сворачивание окна в системный трей.
+    В собранном виде (Apex.exe) запускается сам исполняемый файл, из исходников —
+    pythonw.exe со скриптом ZapretControl.pyw. Всегда передаёт --autostart
+    (умный старт с Автонастройкой) и дополнительно --minimized, если включено
+    сворачивание окна в системный трей.
     """
     exe = sys.executable
+    flags = "--autostart" + (" --minimized" if minimized else "")
+    if getattr(sys, "frozen", False):
+        return f'"{exe}" {flags}'
     if exe.lower().endswith("python.exe"):
         candidate = exe[: -len("python.exe")] + "pythonw.exe"
         if os.path.isfile(candidate):
             exe = candidate
     script = os.path.join(config.APP_DIR, "ZapretControl.pyw")
-    cmd = f'"{exe}" "{script}" --autostart'
-    if minimized:
-        cmd += " --minimized"
-    return cmd
+    return f'"{exe}" "{script}" {flags}'
+
+
+def _delete_task(name: str) -> None:
+    _run(["schtasks.exe", "/Delete", "/TN", name, "/F"], timeout=45)
+
+
+def cleanup_legacy_tasks() -> None:
+    """Удалить задачи прежнего имени оболочки (ZapretControlAutostart)."""
+    for legacy in LEGACY_TASK_NAMES:
+        try:
+            _delete_task(legacy)
+        except Exception:  # noqa: BLE001 — отсутствующая задача не мешает работе
+            pass
 
 
 def is_enabled() -> bool:
@@ -70,6 +87,7 @@ def is_enabled() -> bool:
 
 def enable(minimized: bool = True) -> None:
     """Создать/пересоздать задачу входа в систему с наивысшими правами."""
+    cleanup_legacy_tasks()
     cmd = task_command(minimized)
     res = _run(
         [
@@ -92,6 +110,7 @@ def enable(minimized: bool = True) -> None:
 
 
 def disable() -> None:
+    cleanup_legacy_tasks()
     res = _run(["schtasks.exe", "/Delete", "/TN", TASK_NAME, "/F"], timeout=45)
     if res.returncode != 0 and is_enabled():
         raise AutostartError(f"schtasks /Delete: {_out(res)}")

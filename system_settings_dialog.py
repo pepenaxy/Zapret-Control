@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Системные настройки Zapret Control и вкладка «Система и Установка».
+"""Системные настройки Apex и вкладка «Система и Установка».
 
 Содержит блоки «Автозапуск и трей», «Watchdog (автоконтроль службы)»,
 «Резервная копия (ZIP)» и «Папка установки». Используется внутри окна
@@ -56,6 +56,8 @@ class SystemSettingsPage(QWidget):
     autostart_changed = Signal(bool)
     minimized_changed = Signal(bool)
     watchdog_changed = Signal(bool)
+    connection_guard_changed = Signal(bool)
+    guard_check_requested = Signal()
     settings_restored = Signal(dict)
 
     def __init__(self, settings: dict = None, parent=None):
@@ -64,6 +66,7 @@ class SystemSettingsPage(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self._settings = dict(settings or visuals.load_settings())
         self._busy = False
+        self._guard_checking = False
         self._autostart_enabled = False
         self._workers = []
         self.relocated = False
@@ -133,6 +136,53 @@ class SystemSettingsPage(QWidget):
         wd_layout.addWidget(wd_hint)
         content.addWidget(wd_card)
 
+        # --- Карточка «Страж подключения» -------------------------------------
+        guard_card = QFrame()
+        guard_card.setObjectName("card")
+        guard_card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        guard_layout = QVBoxLayout(guard_card)
+        guard_layout.setContentsMargins(14, 10, 14, 10)
+        guard_layout.setSpacing(6)
+
+        guard_title = QLabel("Страж подключения")
+        guard_title.setObjectName("cardTitle")
+        guard_layout.addWidget(guard_title)
+
+        guard_row = QHBoxLayout()
+        guard_row.setSpacing(8)
+        guard_label = QLabel("Страж подключения (проверка каждые 30 мин)")
+        guard_label.setObjectName("rowTitle")
+        guard_label.setWordWrap(True)
+        self.guard_check_btn = QPushButton("Проверить сейчас")
+        self.guard_check_btn.setObjectName("compactBtn")
+        self.guard_check_btn.setCursor(Qt.PointingHandCursor)
+        self.guard_check_btn.setFocusPolicy(Qt.NoFocus)
+        self.guard_check_btn.setToolTip("Запустить проверку Стража подключения вручную")
+        self.guard_check_btn.clicked.connect(self._on_guard_check_clicked)
+        self.guard_seg = SegmentedControl([("off", "ВЫКЛ"), ("on", "ВКЛ")])
+        self.guard_seg.setMinimumWidth(150)
+        self.guard_seg.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.guard_seg.changed.connect(self._on_connection_guard)
+        guard_row.addWidget(guard_label, 1)
+        guard_row.addWidget(self.guard_check_btn)
+        guard_row.addWidget(self.guard_seg)
+        guard_layout.addLayout(guard_row)
+
+        guard_hint = QLabel(
+            "Автоматически запускает подбор рабочего профиля при потере доступа к сервисам."
+        )
+        guard_hint.setObjectName("hintText")
+        guard_hint.setWordWrap(True)
+        guard_layout.addWidget(guard_hint)
+
+        self.guard_status_label = QLabel("")
+        self.guard_status_label.setObjectName("hintText")
+        self.guard_status_label.setWordWrap(True)
+        guard_layout.addWidget(self.guard_status_label)
+        content.addWidget(guard_card)
+
+        # Горячие клавиши вынесены в отдельную вкладку «Клавиши» бокового меню.
+
         # --- Карточка «Резервная копия (ZIP)» ----------------------------------
         backup_card = QFrame()
         backup_card.setObjectName("card")
@@ -200,7 +250,7 @@ class SystemSettingsPage(QWidget):
 
         install_hint = QLabel(
             "При выборе папки или диска автоматически используется вложенная папка "
-            "ZapretControl. При переносе служба останавливается, файлы копируются, "
+            f"{config.APP_NAME}. При переносе служба останавливается, файлы копируются, "
             "ярлыки обновляются, программа перезапускается."
         )
         install_hint.setObjectName("hintText")
@@ -244,6 +294,19 @@ class SystemSettingsPage(QWidget):
         self.watchdog_seg.set_value(
             "on" if self._settings.get("watchdog", False) else "off", emit=False
         )
+        self.sync_connection_guard()
+
+    def sync_connection_guard(self) -> None:
+        """Синхронизировать переключатель Стража с текущими настройками."""
+        if hasattr(self, "guard_seg"):
+            enabled = bool(self._settings.get("connection_guard", False))
+            self.guard_seg.set_value("on" if enabled else "off", emit=False)
+
+    def set_connection_guard(self, enabled: bool) -> None:
+        """Обновить переключатель без повторной записи и эмита сигнала."""
+        self._settings = dict(self._settings or visuals.load_settings())
+        self._settings["connection_guard"] = bool(enabled)
+        self.sync_connection_guard()
 
     def _on_autostart(self, value: str) -> None:
         enable = value == "on"
@@ -323,6 +386,52 @@ class SystemSettingsPage(QWidget):
         log_event(msg, "info")
         self._set_message(msg)
         self.watchdog_changed.emit(enabled)
+
+    # --------------------------------------------------- страж подключения ---
+    def _on_connection_guard(self, value: str) -> None:
+        if self._busy:
+            self.sync_connection_guard()
+            return
+        enabled = value == "on"
+        fresh = visuals.load_settings()
+        self._settings = dict(fresh)
+        self._settings["connection_guard"] = enabled
+        visuals.save_settings(self._settings)
+        msg = "Страж подключения: " + (
+            "включён (проверка каждые 30 мин)" if enabled else "выключен"
+        )
+        log_event(msg, "info")
+        self._set_message(msg)
+        self.connection_guard_changed.emit(enabled)
+
+    def _on_guard_check_clicked(self) -> None:
+        if self._busy or self._guard_checking:
+            return
+        self._guard_checking = True
+        self.guard_check_btn.setEnabled(False)
+        self.guard_check_btn.setText("Проверка…")
+        self._set_guard_status("Страж: проверка базового интернета…", theme.MUTED)
+        self.guard_check_requested.emit()
+
+    def _set_guard_status(self, text: str, color: str) -> None:
+        if hasattr(self, "guard_status_label"):
+            self.guard_status_label.setStyleSheet(f"color: {color};")
+            self.guard_status_label.setText(text)
+
+    def set_guard_check_state(self, busy: bool, text: str = "", error: bool = False) -> None:
+        """Обновить индикацию ручной проверки Стража (из главного окна)."""
+        self._guard_checking = bool(busy)
+        if hasattr(self, "guard_check_btn"):
+            self.guard_check_btn.setText("Проверка…" if busy else "Проверить сейчас")
+            self.guard_check_btn.setEnabled((not busy) and (not self._busy))
+        if text and hasattr(self, "guard_status_label"):
+            if busy:
+                color = theme.MUTED
+            elif error:
+                color = theme.DANGER
+            else:
+                color = "#34D399"
+            self._set_guard_status(text, color)
 
     # ---------------------------------------------------------- бэкап ZIP ---
     def _export_backup(self) -> None:
@@ -478,7 +587,7 @@ class SystemSettingsPage(QWidget):
             on_fail(message)
 
     def _set_controls_enabled(self, enabled: bool) -> None:
-        for name in ("autostart_seg", "minimized_seg", "watchdog_seg"):
+        for name in ("autostart_seg", "minimized_seg", "watchdog_seg", "guard_seg"):
             widget = getattr(self, name, None)
             if widget is not None:
                 widget.setEnabled(enabled)
@@ -486,6 +595,8 @@ class SystemSettingsPage(QWidget):
             widget = getattr(self, name, None)
             if widget is not None:
                 widget.setEnabled(enabled)
+        if hasattr(self, "guard_check_btn"):
+            self.guard_check_btn.setEnabled(enabled and not self._guard_checking)
 
     def _set_message(self, text: str, error: bool = False) -> None:
         self.message_label.setStyleSheet(f"color: {theme.DANGER if error else theme.MUTED};")
@@ -501,6 +612,8 @@ class SystemSettingsDialog(QDialog):
     autostart_changed = Signal(bool)
     minimized_changed = Signal(bool)
     watchdog_changed = Signal(bool)
+    connection_guard_changed = Signal(bool)
+    guard_check_requested = Signal()
     settings_restored = Signal(dict)
     settings_applied = Signal()
 
@@ -541,9 +654,14 @@ class SystemSettingsDialog(QDialog):
         self.page.autostart_changed.connect(self.autostart_changed.emit)
         self.page.minimized_changed.connect(self.minimized_changed.emit)
         self.page.watchdog_changed.connect(self.watchdog_changed.emit)
+        self.page.connection_guard_changed.connect(self.connection_guard_changed.emit)
+        self.page.guard_check_requested.connect(self.guard_check_requested.emit)
         self.page.settings_restored.connect(self.settings_restored.emit)
         holder.addWidget(self.page)
         self._center_on_parent()
+
+    def set_guard_check_state(self, busy: bool, text: str = "", error: bool = False) -> None:
+        self.page.set_guard_check_state(busy, text, error)
 
     @property
     def relocated(self) -> bool:

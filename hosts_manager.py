@@ -91,7 +91,7 @@ def enable() -> str:
 
 
 def disable() -> None:
-    """Удалить блок записей Zapret Control из hosts."""
+    """Удалить блок записей Apex из hosts."""
     try:
         original = _read_hosts()
     except OSError as exc:

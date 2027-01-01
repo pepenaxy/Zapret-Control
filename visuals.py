@@ -12,6 +12,7 @@ from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath
 from PySide6.QtWidgets import QFrame
 
 import config
+import hotkeys as hotkeys_mod
 import theme as theme_mod
 
 # Базовый фон окна — глубокий графитово-чёрный
@@ -214,6 +215,12 @@ def _default_settings() -> dict:
         "accent": "",
         "minimized": True,
         "watchdog": False,
+        "connection_guard": False,
+        "connection_guard_interval_min": 30,
+        "hotkeys_enabled": True,
+        "hotkey_toggle": getattr(config, "DEFAULT_HOTKEY_TOGGLE", "Ctrl+Alt+Z"),
+        "hotkey_restart": getattr(config, "DEFAULT_HOTKEY_RESTART", "Ctrl+Alt+X"),
+        "sounds_enabled": bool(getattr(config, "DEFAULT_SOUNDS_ENABLED", True)),
         "font": DEFAULT_FONT,
         "font_size": DEFAULT_FONT_SIZE,
         "text_color": "",
@@ -226,6 +233,14 @@ def _parse_bool(value, default: bool) -> bool:
     if isinstance(value, str):
         return value.strip().lower() in ("1", "true", "on", "yes", "вкл")
     return default
+
+
+def _parse_guard_interval(value, default: int = 30) -> int:
+    try:
+        minutes = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(1, min(1440, minutes))
 
 
 def load_settings() -> dict:
@@ -248,6 +263,29 @@ def load_settings() -> dict:
         result["background"] = data["background"]
     if "watchdog" in data:
         result["watchdog"] = _parse_bool(data.get("watchdog"), result["watchdog"])
+    if "connection_guard" in data:
+        result["connection_guard"] = _parse_bool(
+            data.get("connection_guard"), result["connection_guard"]
+        )
+    if "connection_guard_interval_min" in data:
+        result["connection_guard_interval_min"] = _parse_guard_interval(
+            data.get("connection_guard_interval_min"),
+            result["connection_guard_interval_min"],
+        )
+    if "hotkeys_enabled" in data:
+        result["hotkeys_enabled"] = _parse_bool(
+            data.get("hotkeys_enabled"), result["hotkeys_enabled"]
+        )
+    for key in ("hotkey_toggle", "hotkey_restart"):
+        raw_seq = data.get(key)
+        if isinstance(raw_seq, str):
+            seq = hotkeys_mod.normalize_hotkey(raw_seq)
+            if seq:
+                result[key] = seq
+    if "sounds_enabled" in data:
+        result["sounds_enabled"] = _parse_bool(
+            data.get("sounds_enabled"), result["sounds_enabled"]
+        )
     power_style = data.get("power_style")
     if power_style in {key for key, _label in POWER_STYLES}:
         result["power_style"] = power_style
@@ -309,6 +347,17 @@ def save_settings(data: dict) -> None:
     if background not in {key for key, _label in BACKGROUND_TYPES}:
         background = DEFAULT_BACKGROUND
 
+    guard_interval = _parse_guard_interval(
+        data.get("connection_guard_interval_min",
+                 existing.get("connection_guard_interval_min", 30)),
+        30,
+    )
+
+    def hotkey_value(key: str, default: str) -> str:
+        raw = data.get(key, existing.get(key, default))
+        seq = hotkeys_mod.normalize_hotkey(raw) if isinstance(raw, str) else ""
+        return seq or default
+
     payload = {
         "theme": theme_id,
         "theme_title": THEMES[theme_id]["title"],
@@ -320,6 +369,18 @@ def save_settings(data: dict) -> None:
         "accent": accent,
         "minimized": bool_value("minimized", True),
         "watchdog": bool_value("watchdog", False),
+        "connection_guard": bool_value("connection_guard", False),
+        "connection_guard_interval_min": guard_interval,
+        "hotkeys_enabled": bool_value("hotkeys_enabled", True),
+        "hotkey_toggle": hotkey_value(
+            "hotkey_toggle", getattr(config, "DEFAULT_HOTKEY_TOGGLE", "Ctrl+Alt+Z")
+        ),
+        "hotkey_restart": hotkey_value(
+            "hotkey_restart", getattr(config, "DEFAULT_HOTKEY_RESTART", "Ctrl+Alt+X")
+        ),
+        "sounds_enabled": bool_value(
+            "sounds_enabled", bool(getattr(config, "DEFAULT_SOUNDS_ENABLED", True))
+        ),
         "font": font,
         "font_size": font_size,
         "text_color": text_color,

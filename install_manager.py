@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Установка, перенос и системные операции Zapret Control.
+"""Установка, перенос и системные операции Apex.
 
 Содержит логику, общую для окна установщика (installer_dialog.py) и
 диалога «Системные настройки» (system_settings_dialog.py): выбор дисков,
@@ -50,7 +50,7 @@ def default_install_path(drive: str = "C:") -> str:
         letter = "C:"
     if not letter.endswith(":"):
         letter = letter[:1] + ":"
-    return f"{letter}\\ZapretControl"
+    return f"{letter}\\{config.APP_NAME}"
 
 
 def _has_installed_engine(path: str) -> bool:
@@ -61,21 +61,22 @@ def _has_installed_engine(path: str) -> bool:
 
 
 def ensure_install_subdir(path: str) -> str:
-    """Подставить вложенную папку ZapretControl, если выбран родительский путь/диск.
+    """Подставить вложенную папку Apex, если выбран родительский путь/диск.
 
-    Исключения: путь уже оканчивается на ZapretControl или в папке уже лежит
-    установленный движок zapret (bin/winws2.exe или service.bat).
+    Исключения: путь уже оканчивается на Apex (или прежнее имя ZapretControl —
+    существующая установка) либо в папке уже лежит установленный движок zapret
+    (bin/winws2.exe или service.bat).
     """
     raw = (path or "").strip().strip('"')
     if not raw:
         return ""
     normalized = os.path.normpath(os.path.abspath(raw))
     base = os.path.basename(normalized.rstrip("\\/"))
-    if base.lower() == "zapretcontrol":
+    if base.lower() in (config.APP_NAME.lower(), config.LEGACY_APP_NAME.replace(" ", "").lower()):
         return normalized
     if _has_installed_engine(normalized):
         return normalized
-    return os.path.join(normalized, "ZapretControl")
+    return os.path.join(normalized, config.APP_NAME)
 
 
 def list_local_drives() -> list:
@@ -263,8 +264,8 @@ $ws = New-Object -ComObject WScript.Shell
 $sc = $ws.CreateShortcut($lnkPath)
 $sc.TargetPath = $targetPath
 $sc.WorkingDirectory = $workingDir
-$sc.IconLocation = ($targetPath + ',0')
-$sc.Description = 'Zapret Control'
+$sc.IconLocation = '__ICON_LOCATION__'
+$sc.Description = 'Apex'
 $sc.Save()
 
 $code = @'
@@ -327,17 +328,26 @@ public static class ShortcutProps {
 
 Add-Type -TypeDefinition $code
 $rc = [ShortcutProps]::SetAppId($lnkPath, $appId)
-if ($rc -ne 0) { throw ("AppUserModelID error: 0x{0:X8}" -f $rc) }
+# S_FALSE (0x00000001) — допустимый успешный HRESULT для Commit().
+if ($rc -ne 0 -and $rc -ne 1) { throw ("AppUserModelID error: 0x{0:X8}" -f $rc) }
 """
 
 
 def _apply_shortcut(shortcut_path: str, install_dir: str, target: str) -> str:
     """Записать ярлык .lnk с актуальными TargetPath, IconLocation и AppUserModelID."""
+    # Отдельный файл иконки в папке установки помогает обойти кэш иконок
+    # Windows после пересборки exe под тем же путём.
+    local_icon = os.path.join(install_dir, "app_icon.ico")
+    if os.path.isfile(local_icon):
+        icon_location = local_icon + ",0"
+    else:
+        icon_location = target + ",0"
     script = (
         _SHORTCUT_PS
         .replace("__LNK_PATH__", _ps_quote(shortcut_path))
         .replace("__TARGET_PATH__", _ps_quote(target))
         .replace("__WORKING_DIR__", _ps_quote(install_dir))
+        .replace("__ICON_LOCATION__", _ps_quote(icon_location))
         .replace("__APP_ID__", _ps_quote(config.APP_USER_MODEL_ID))
     )
     fd, script_path = tempfile.mkstemp(prefix="zapret_lnk_", suffix=".ps1")
@@ -391,23 +401,36 @@ def notify_shell_icons_changed() -> None:
         pass
 
 
+def shortcut_file_name() -> str:
+    return f"{config.APP_NAME}.lnk"
+
+
+def legacy_shortcut_file_name() -> str:
+    return f"{config.LEGACY_APP_NAME}.lnk"
+
+
 def create_desktop_shortcut(install_dir: str, exe_path: str = None,
                             shortcut_dir: str = None) -> str:
-    """Создать «Zapret Control.lnk» с иконкой exe и AppUserModelID."""
+    """Создать «Apex.lnk» на Рабочем столе (иконка app_icon.ico, AppUserModelID)."""
     install_dir = os.path.normpath(os.path.abspath(install_dir))
-    target = os.path.normpath(os.path.abspath(exe_path or os.path.join(install_dir, "ZapretControl.exe")))
+    target = os.path.normpath(os.path.abspath(exe_path or os.path.join(install_dir, config.APP_EXE)))
     if not os.path.isfile(target):
         raise FileNotFoundError(f"Не найден установленный exe: {target}")
     directory = shortcut_dir or desktop_dir()
     os.makedirs(directory, exist_ok=True)
-    shortcut_path = os.path.join(directory, "Zapret Control.lnk")
+    shortcut_path = os.path.join(directory, shortcut_file_name())
     result = _apply_shortcut(shortcut_path, install_dir, target)
     notify_shell_icons_changed()
     return result
 
 
 def refresh_existing_shortcuts(install_dir: str = None, exe_path: str = None) -> list:
-    """Найти существующие ярлыки Zapret Control на Рабочем столе и в меню Пуск и обновить их."""
+    """Обновить ярлыки Apex на Рабочем столе и в меню Пуск; старые ярлыки удалить.
+
+    Ярлыки «Zapret Control.lnk» прежнего имени заменяются ярлыком «Apex.lnk»
+    в той же папке с актуальным путём к Apex.exe; если ярлыка Apex ещё нет
+    на Рабочем столе, он создаётся.
+    """
     if install_dir is None:
         if getattr(sys, "frozen", False):
             install_dir = os.path.dirname(sys.executable)
@@ -416,15 +439,26 @@ def refresh_existing_shortcuts(install_dir: str = None, exe_path: str = None) ->
     install_dir = os.path.normpath(os.path.abspath(install_dir))
     target = os.path.normpath(os.path.abspath(
         exe_path or (sys.executable if getattr(sys, "frozen", False)
-                     else os.path.join(install_dir, "ZapretControl.exe"))
+                     else os.path.join(install_dir, config.APP_EXE))
     ))
     if not os.path.isfile(target):
         return []
 
-    candidates = []
-    desktop_lnk = os.path.join(desktop_dir(), "Zapret Control.lnk")
-    if os.path.isfile(desktop_lnk):
-        candidates.append(desktop_lnk)
+    new_name = shortcut_file_name()
+    legacy_name = legacy_shortcut_file_name().lower()
+
+    shortcuts = []   # (каталог, путь ярлыка Apex)
+    stale = []       # старые ярлыки «Zapret Control.lnk» под удаление
+
+    desktop = desktop_dir()
+    desktop_new = os.path.join(desktop, new_name)
+    if os.path.isfile(desktop_new):
+        shortcuts.append((desktop, desktop_new))
+    else:
+        shortcuts.append((desktop, desktop_new))  # создаётся заново
+    desktop_legacy = os.path.join(desktop, legacy_shortcut_file_name())
+    if os.path.isfile(desktop_legacy):
+        stale.append(desktop_legacy)
 
     start_roots = []
     appdata = os.environ.get("APPDATA") or ""
@@ -433,6 +467,7 @@ def refresh_existing_shortcuts(install_dir: str = None, exe_path: str = None) ->
     programdata = os.environ.get("ProgramData") or ""
     if programdata:
         start_roots.append(os.path.join(programdata, "Microsoft", "Windows", "Start Menu", "Programs"))
+    seen_dirs = {_norm(desktop)}
     for root_dir in start_roots:
         if not os.path.isdir(root_dir):
             continue
@@ -441,22 +476,37 @@ def refresh_existing_shortcuts(install_dir: str = None, exe_path: str = None) ->
             if depth >= 3:
                 dirs[:] = []
             for filename in files:
-                if filename.lower() == "zapret control.lnk":
-                    candidates.append(os.path.join(current_root, filename))
+                low = filename.lower()
+                full = os.path.join(current_root, filename)
+                if low == new_name.lower():
+                    if _norm(current_root) not in seen_dirs:
+                        seen_dirs.add(_norm(current_root))
+                        shortcuts.append((current_root, full))
+                elif low == legacy_name:
+                    stale.append(full)
 
     updated = []
-    seen = set()
-    for lnk in candidates:
-        key = _norm(lnk)
-        if key in seen:
-            continue
-        seen.add(key)
+    for directory, lnk in shortcuts:
         try:
+            os.makedirs(directory, exist_ok=True)
             _apply_shortcut(lnk, install_dir, target)
             updated.append(lnk)
         except Exception:  # noqa: BLE001 — обновление ярлыков не должно ломать запуск
             pass
-    if updated:
+
+    for old_lnk in stale:
+        try:
+            # Если ярлык Apex в этой же папке не создан — заменить старый на новый.
+            directory = os.path.dirname(old_lnk)
+            new_lnk = os.path.join(directory, new_name)
+            if not os.path.isfile(new_lnk):
+                _apply_shortcut(new_lnk, install_dir, target)
+                updated.append(new_lnk)
+            os.remove(old_lnk)
+        except Exception:  # noqa: BLE001
+            pass
+
+    if updated or stale:
         notify_shell_icons_changed()
     return updated
 
@@ -466,7 +516,9 @@ def refresh_existing_shortcuts(install_dir: str = None, exe_path: str = None) ->
 # --------------------------------------------------------------------------- #
 
 def launch_installed(install_dir: str) -> bool:
-    exe = os.path.join(install_dir, "ZapretControl.exe")
+    exe = os.path.join(install_dir, config.APP_EXE)
+    if not os.path.isfile(exe):
+        exe = os.path.join(install_dir, config.LEGACY_APP_EXE)
     if not os.path.isfile(exe):
         return False
     subprocess.Popen([exe], cwd=install_dir, close_fds=True)
@@ -486,16 +538,16 @@ def perform_installation(install_dir: str, create_shortcut: bool = True,
     config.write_install_path(target_dir)
     emit("Путь установки сохранён.")
 
-    target_exe = os.path.join(target_dir, "ZapretControl.exe")
+    target_exe = os.path.join(target_dir, config.APP_EXE)
     source_exe = sys.executable if getattr(sys, "frozen", False) else ""
     if source_exe and os.path.isfile(source_exe):
         if _norm(source_exe) != _norm(target_exe):
-            emit("Копирование ZapretControl.exe…")
+            emit("Копирование Apex.exe…")
             shutil.copy2(source_exe, target_exe)
         else:
-            emit("ZapretControl.exe уже находится в выбранной папке.")
+            emit("Apex.exe уже находится в выбранной папке.")
     elif not os.path.isfile(target_exe):
-        raise RuntimeError("Не найден исходный ZapretControl.exe для установки.")
+        raise RuntimeError("Не найден исходный Apex.exe для установки.")
 
     bin_dir = os.path.join(target_dir, "bin")
     lists_dir = os.path.join(target_dir, "lists")
@@ -517,12 +569,12 @@ def perform_installation(install_dir: str, create_shortcut: bool = True,
     if create_shortcut:
         emit("Создание ярлыка на Рабочем столе…")
         shortcut_path = create_desktop_shortcut(target_dir, target_exe)
-        emit("Ярлык «Zapret Control.lnk» создан.")
+        emit(f"Ярлык «{config.APP_NAME}.lnk» создан.")
 
-    emit("Запуск Zapret Control из папки установки…")
+    emit(f"Запуск {config.APP_NAME} из папки установки…")
     launched = launch_installed(target_dir)
     if not launched:
-        raise RuntimeError("Не удалось запустить установленный ZapretControl.exe.")
+        raise RuntimeError("Не удалось запустить установленный Apex.exe.")
     return {
         "install_dir": target_dir,
         "exe": target_exe,
@@ -602,15 +654,15 @@ def relocate_installation(new_dir: str, old_dir: str = None, progress=None) -> d
         raise RuntimeError(f"Не удалось скопировать файлы установки: {exc}") from exc
 
     frozen = bool(getattr(sys, "frozen", False))
-    if frozen and not os.path.isfile(os.path.join(new_dir, "ZapretControl.exe")):
-        raise RuntimeError("В новой папке не найден ZapretControl.exe.")
+    if frozen and not os.path.isfile(os.path.join(new_dir, config.APP_EXE)):
+        raise RuntimeError("В новой папке не найден Apex.exe.")
 
     config.write_install_path(new_dir)
     emit("Путь установки обновлён.")
 
     # Обновляем существующие ярлыки, чтобы они не указывали на старую папку.
     try:
-        refresh_existing_shortcuts(new_dir, os.path.join(new_dir, "ZapretControl.exe"))
+        refresh_existing_shortcuts(new_dir, os.path.join(new_dir, config.APP_EXE))
     except Exception:  # noqa: BLE001
         pass
 

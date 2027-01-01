@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Страница «Диагностика и Логи» единого окна Zapret Control.
+"""Страница «Диагностика и Логи» единого окна Apex.
 
   1. Доступность сервисов — YouTube, Discord, Discord CDN, Telegram (HTTP-отклик, мс).
   2. Умный hosts (Превью и медиа) и «Авто-Доктор сети».
@@ -28,8 +28,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import bat_parser
 import config
 import flags
+import guard_history
 import hosts_manager
 import icons
 import logger as logger_mod
@@ -113,7 +115,7 @@ def probe_service(url, timeout: float = 4.0, ok_statuses=OK_STATUSES):
                 stream=True,
                 allow_redirects=False,
                 headers={
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ZapretControl/2.2",
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Apex/2.3",
                     "Accept": "*/*",
                     "Connection": "close",
                 },
@@ -171,7 +173,7 @@ def check_site_https(raw: str, timeout: float = 4.0) -> dict:
             stream=True,
             allow_redirects=False,
             headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ZapretControl/2.2",
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Apex/2.3",
                 "Accept": "*/*",
                 "Connection": "close",
             },
@@ -635,6 +637,42 @@ class DiagnosticsPage(QWidget):
 
         content.addLayout(net_row)
 
+        # --- Секция 2.5: Журнал Стража и аптайм --------------------------------
+        guard_head = QHBoxLayout()
+        guard_head.setSpacing(8)
+        guard_title = QLabel("Журнал Стража и аптайм")
+        guard_title.setObjectName("sectionTitle")
+        self.guard_clear_btn = QPushButton("Очистить журнал")
+        self.guard_clear_btn.setObjectName("chipBtn")
+        self.guard_clear_btn.setCursor(Qt.PointingHandCursor)
+        self.guard_clear_btn.clicked.connect(self._clear_guard_history)
+        guard_head.addWidget(guard_title)
+        guard_head.addStretch(1)
+        guard_head.addWidget(self.guard_clear_btn)
+        content.addLayout(guard_head)
+
+        guard_card = QFrame()
+        guard_card.setObjectName("miniCard")
+        guard_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
+        guard_layout = QVBoxLayout(guard_card)
+        guard_layout.setContentsMargins(14, 10, 14, 10)
+        guard_layout.setSpacing(6)
+        self.guard_summary_label = QLabel("")
+        self.guard_summary_label.setObjectName("rowTitle")
+        self.guard_summary_label.setWordWrap(True)
+        guard_layout.addWidget(self.guard_summary_label)
+        self.guard_history_view = QPlainTextEdit()
+        self.guard_history_view.setObjectName("logView")
+        self.guard_history_view.setReadOnly(True)
+        self.guard_history_view.setFixedHeight(120)
+        mono_guard = QFont("Consolas")
+        mono_guard.setStyleHint(QFont.Monospace)
+        mono_guard.setPixelSize(11)
+        self.guard_history_view.setFont(mono_guard)
+        guard_layout.addWidget(self.guard_history_view)
+        content.addWidget(guard_card)
+        self.refresh_guard_history()
+
         # --- Секция 3: Журнал событий --------------------------------------------
         header3 = QHBoxLayout()
         header3.setSpacing(8)
@@ -679,8 +717,42 @@ class DiagnosticsPage(QWidget):
 
     # ------------------------------------------------------------- сервисы ---
     def refresh_if_needed(self) -> None:
+        self.refresh_guard_history()
         if not self._refreshed_once:
             self.refresh_services()
+
+    def refresh_guard_history(self) -> None:
+        """Обновить блок «Журнал Стража и аптайм» из guard_history.json."""
+        if not hasattr(self, "guard_summary_label"):
+            return
+        events = guard_history.get_events()
+        table = guard_history.get_stability_table()
+        profiles = config.find_profiles()
+        labels = bat_parser.strategy_labels(profiles)
+        best = guard_history.best_profile()
+        if best:
+            best_row = next((r for r in table if r["profile"] == best), None)
+            best_label = labels.get(best, bat_parser.strategy_label(best, profiles))
+            if best_row:
+                self.guard_summary_label.setText(
+                    f"★ Лидер стабильности: {best_label} · успешных проверок: "
+                    f"{best_row['successful_checks']} · аптайм: "
+                    f"{guard_history.format_uptime(best_row['uptime_seconds'])} · сбоев: {best_row['failures']}"
+                )
+            else:
+                self.guard_summary_label.setText(f"★ Лидер стабильности: {best_label}")
+        else:
+            self.guard_summary_label.setText("★ Лидер стабильности: данных пока нет")
+        lines = []
+        for entry in reversed(events[-50:]):
+            lines.append(guard_history.format_event(entry))
+        self.guard_history_view.setPlainText("\n".join(lines) if lines else "Пока нет событий Стража.")
+        self.guard_history_view.verticalScrollBar().setValue(0)
+
+    def _clear_guard_history(self) -> None:
+        guard_history.clear_events()
+        logger_mod.log_event("Журнал Стража очищен", "info")
+        self.refresh_guard_history()
 
     def refresh_services(self) -> None:
         if self._busy:
@@ -758,7 +830,7 @@ class DiagnosticsPage(QWidget):
                 "Умный hosts включён: добавлены записи yt3.ggpht.com, i.ytimg.com (бэкап hosts.bak)", "ok"
             )
         else:
-            logger_mod.log_event("Умный hosts выключен: блок Zapret Control удалён из hosts", "info")
+            logger_mod.log_event(f"Умный hosts выключен: блок {config.APP_NAME} удалён из hosts", "info")
 
     # ----------------------------------------------------------- авто-доктор ---
     def _on_doctor(self) -> None:
@@ -847,4 +919,5 @@ class DiagnosticsPage(QWidget):
     def showEvent(self, event):
         super().showEvent(event)
         self._sync_hosts_control()
+        self.refresh_guard_history()
         self.refresh_if_needed()

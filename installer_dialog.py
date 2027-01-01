@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Окно мастера установки Zapret Control (выбор диска/папки, движок, ярлык)."""
+"""Окно мастера установки Apex (выбор диска/папки, движок, ярлык)."""
 
 import os
 import re
@@ -73,7 +73,7 @@ class InstallerDialog(QDialog):
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setModal(True)
         self.setFixedSize(520, 380)
-        self.setWindowTitle("Установка Zapret Control")
+        self.setWindowTitle(f"Установка {config.APP_NAME}")
         if os.path.isfile(config.ICON_PATH):
             self.setWindowIcon(QIcon(config.ICON_PATH))
 
@@ -90,7 +90,7 @@ class InstallerDialog(QDialog):
 
         self._build_ui()
         self._populate_drives()
-        self.path_edit.setText("C:\\ZapretControl")
+        self.path_edit.setText("C:\\Apex")
         self._on_path_changed(self.path_edit.text())
         self._center_on_screen()
 
@@ -105,7 +105,7 @@ class InstallerDialog(QDialog):
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
 
-        title_bar = TitleBar("Установка Zapret Control", f"v{config.SHELL_VERSION}",
+        title_bar = TitleBar(f"Установка {config.APP_NAME}", f"v{config.SHELL_VERSION}",
                              with_gear=False, with_diag=False)
         title_bar.close_clicked.connect(self.reject)
         root_layout.addWidget(title_bar)
@@ -149,7 +149,7 @@ class InstallerDialog(QDialog):
         path_label.setObjectName("rowTitle")
         self.path_edit = QLineEdit()
         self.path_edit.setObjectName("field")
-        self.path_edit.setPlaceholderText("Например, C:\\Games\\ZapretControl")
+        self.path_edit.setPlaceholderText("Например, C:\\Games\\Apex")
         self.path_edit.textChanged.connect(self._on_path_changed)
         self.path_edit.editingFinished.connect(self._normalize_path)
         self.browse_btn = QPushButton("Обзор...")
@@ -226,7 +226,7 @@ class InstallerDialog(QDialog):
         self._sync_disk_selection(text)
 
     def _normalize_path(self) -> None:
-        """После выбора/ввода папки сразу подставить вложенную папку ZapretControl."""
+        """После выбора/ввода папки сразу подставить вложенную папку Apex."""
         if self._busy:
             return
         current = self.path_edit.text().strip().strip('"')
@@ -315,7 +315,7 @@ class InstallerDialog(QDialog):
     def _on_success(self, result: dict) -> None:
         self._busy = False
         self.progress_bar.setValue(100)
-        self._set_status("Установка завершена. Запускаю Zapret Control…", ok=True)
+        self._set_status(f"Установка завершена. Запускаю {config.APP_NAME}…", ok=True)
         log_event(
             f"Установщик: установка завершена в {result.get('install_dir', '')}",
             "ok",

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Современный стеклянный диалог обновления оболочки Zapret Control (v2.2.2)."""
+"""Современный стеклянный диалог обновления оболочки Apex."""
 
 import html
 import re
@@ -193,7 +193,7 @@ class UpdateDialog(QDialog):
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setModal(True)
         self.setFixedSize(660, 650)
-        self.setWindowTitle("Обновление Zapret Control")
+        self.setWindowTitle(f"Обновление {config.APP_NAME}")
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(10, 10, 10, 10)
@@ -214,7 +214,7 @@ class UpdateDialog(QDialog):
         card_layout.setContentsMargins(0, 0, 0, 0)
         card_layout.setSpacing(0)
 
-        self.title_bar = TitleBar("Обновление Zapret Control", "", with_gear=False, with_diag=False)
+        self.title_bar = TitleBar(f"Обновление {config.APP_NAME}", "", with_gear=False, with_diag=False)
         self.title_bar.minimize_clicked.connect(self.showMinimized)
         self.title_bar.close_clicked.connect(self.reject)
         card_layout.addWidget(self.title_bar)
@@ -257,7 +257,7 @@ class UpdateDialog(QDialog):
         hero_text.addWidget(self.version_chip, 0, Qt.AlignLeft)
 
         subtitle = QLabel(
-            "Новая версия оболочки Zapret Control. Приложение закроется, "
+            f"Новая версия оболочки {config.APP_NAME}. Приложение закроется, "
             "заменит исполняемый файл и перезапустится автоматически."
         )
         subtitle.setObjectName("hintText")

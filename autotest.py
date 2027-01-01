@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Автонастройка профилей Zapret Control.
+"""Автонастройка профилей Apex.
 
 Основной путь: скрытый запуск utils\\test zapret.ps1 с автоответами на Read-Host.
 Если скрипт не сформировал свежий отчёт, запускается встроенный Python-фоллбэк:
@@ -35,7 +35,7 @@ HTTPS_TARGETS = (
     ("Google", "https://www.google.com"),
 )
 _HTTPS_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ZapretControl/2.1",
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Apex/2.3",
 }
 
 _ANALYTICS_RE = re.compile(

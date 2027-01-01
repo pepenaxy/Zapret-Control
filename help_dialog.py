@@ -174,7 +174,7 @@ class HelpDialog(QDialog):
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setModal(True)
         self.setFixedSize(440, 508)
-        self.setWindowTitle("Как заполнять список — Zapret Control")
+        self.setWindowTitle(f"Как заполнять список — {config.APP_NAME}")
         if os.path.isfile(config.ICON_PATH):
             self.setWindowIcon(QIcon(config.ICON_PATH))
 
