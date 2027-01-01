@@ -17,12 +17,14 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import (
+    QBrush,
     QColor,
     QConicalGradient,
     QFont,
     QFontMetrics,
     QLinearGradient,
     QPainter,
+    QPainterPath,
     QPen,
     QRadialGradient,
 )
@@ -954,4 +956,157 @@ class AutostartSwitch(QWidget):
             painter.setFont(seg_font)
             painter.setPen(text_color)
             painter.drawText(seg_rect, Qt.AlignCenter, text)
+        painter.end()
+
+class NeonProgressBar(QWidget):
+    """Анимированная неоновая полоса прогресса (30 FPS) с shimmer-бликом.
+
+    * плавная интерполяция заполнения между целевыми значениями;
+    * бегущий световой блик вдоль заполненной части;
+    * мягкое свечение по краям и подпись с процентами 0–100%.
+    """
+
+    def __init__(self, accent: str = "#00f5d4", accent2: str = "#00d2ff", parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setMinimumHeight(0)
+        self.setMaximumHeight(0)
+        self.setVisible(False)
+        self._accent = QColor(accent)
+        self._accent2 = QColor(accent2)
+        self._value = 0.0
+        self._target = 0.0
+        self._phase = 0.0
+        self._timer = QTimer(self)
+        self._timer.setInterval(33)  # ~30 FPS
+        self._timer.timeout.connect(self._tick)
+
+    def sizeHint(self) -> QSize:
+        return QSize(200, 22)
+
+    def set_colors(self, accent: str, accent2: str) -> None:
+        c1, c2 = QColor(accent or ""), QColor(accent2 or "")
+        if c1.isValid():
+            self._accent = c1
+        if c2.isValid():
+            self._accent2 = c2
+        self.update()
+
+    def reset(self) -> None:
+        self._value = 0.0
+        self._target = 0.0
+        self._phase = 0.0
+        self.update()
+
+    def set_target(self, value: int, animate: bool = True) -> None:
+        self._target = max(0.0, min(100.0, float(value)))
+        if not animate:
+            self._value = self._target
+        if self.isVisible() and not self._timer.isActive():
+            self._timer.start()
+        self.update()
+
+    def value(self) -> float:
+        return self._value
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._timer.isActive():
+            self._timer.start()
+        self.update()
+
+    def hideEvent(self, event):
+        self._timer.stop()
+        super().hideEvent(event)
+
+    def _tick(self) -> None:
+        diff = self._target - self._value
+        if abs(diff) < 0.08:
+            self._value = self._target
+        else:
+            self._value += diff * 0.14
+        self._phase = (self._phase + 0.022) % 1.0
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.TextAntialiasing, True)
+        w, h = float(self.width()), float(self.height())
+        if w <= 4 or h <= 2:
+            painter.end()
+            return
+        bar_h = min(14.0, max(6.0, h - 8.0))
+        top = (h - bar_h) / 2.0
+        track = QRectF(3.0, top, w - 6.0, bar_h)
+        radius = bar_h / 2.0
+
+        # Дорожка.
+        painter.setPen(QPen(QColor(self._accent.red(), self._accent.green(), self._accent.blue(), 135), 1.0))
+        painter.setBrush(QColor(8, 11, 18, 225))
+        painter.drawRoundedRect(track, radius, radius)
+
+        value = max(0.0, min(100.0, self._value))
+        if value > 0.0:
+            fill_w = track.width() * value / 100.0
+            fill_w = max(fill_w, bar_h)
+            fill = QRectF(track.x(), track.y(), min(fill_w, track.width()), track.height())
+
+            # Мягкое свечение вокруг заполненной части.
+            painter.setBrush(Qt.NoBrush)
+            for extra, alpha in ((4.0, 22), (2.6, 46), (1.2, 86)):
+                gc = QColor(self._accent2)
+                gc.setAlpha(alpha)
+                pen = QPen(gc, extra * 2.0)
+                pen.setCapStyle(Qt.RoundCap)
+                painter.setPen(pen)
+                painter.drawRoundedRect(fill, radius, radius)
+
+            clip = QPainterPath()
+            clip.addRoundedRect(fill, radius, radius)
+            painter.save()
+            painter.setClipPath(clip)
+            grad = QLinearGradient(track.left(), 0.0, track.right(), 0.0)
+            grad.setColorAt(0.0, self._accent.lighter(110))
+            grad.setColorAt(0.55, self._accent2)
+            grad.setColorAt(1.0, QColor("#34D399"))
+            painter.fillRect(fill, QBrush(grad))
+
+            # Бегущий светящийся блик (shimmer) вдоль заполненной части.
+            band_w = max(46.0, track.width() * 0.18)
+            band_x = fill.left() - band_w + (fill.width() + band_w * 2.0) * self._phase
+            shimmer = QLinearGradient(band_x, 0.0, band_x + band_w, 0.0)
+            shimmer.setColorAt(0.0, QColor(255, 255, 255, 0))
+            shimmer.setColorAt(0.45, QColor(255, 255, 255, 120))
+            shimmer.setColorAt(0.5, QColor(255, 255, 255, 215))
+            shimmer.setColorAt(0.55, QColor(255, 255, 255, 120))
+            shimmer.setColorAt(1.0, QColor(255, 255, 255, 0))
+            painter.fillRect(QRectF(band_x, fill.top(), band_w, fill.height()), QBrush(shimmer))
+
+            # Пульсирующее свечение на переднем крае заполнения.
+            pulse = 0.55 + 0.45 * math.sin(self._phase * math.tau * 2.0)
+            edge_x = fill.right()
+            edge = QRadialGradient(QPointF(edge_x, track.center().y()), bar_h * 1.6)
+            ec = QColor(self._accent2).lighter(150)
+            edge.setColorAt(0.0, QColor(ec.red(), ec.green(), ec.blue(), int(180 * pulse)))
+            edge.setColorAt(0.5, QColor(ec.red(), ec.green(), ec.blue(), int(70 * pulse)))
+            edge.setColorAt(1.0, QColor(ec.red(), ec.green(), ec.blue(), 0))
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QBrush(edge))
+            painter.drawEllipse(QPointF(edge_x, track.center().y()), bar_h * 1.6, bar_h * 1.6)
+            painter.restore()
+
+            painter.setPen(QPen(QColor(255, 255, 255, 60), 1.0))
+            painter.setBrush(Qt.NoBrush)
+            painter.drawRoundedRect(fill.adjusted(0.5, 0.5, -0.5, -0.5), max(1.0, radius - 0.5), max(1.0, radius - 0.5))
+
+        # Подпись с процентами.
+        text = f"{int(round(value))}%"
+        font = QFont("Segoe UI", max(7, int(round(bar_h * 0.58))), QFont.ExtraBold)
+        painter.setFont(font)
+        painter.setPen(QColor(0, 0, 0, 150))
+        painter.drawText(track.translated(0.0, 1.0), Qt.AlignCenter, text)
+        painter.setPen(QColor(255, 255, 255, 238))
+        painter.drawText(track, Qt.AlignCenter, text)
         painter.end()

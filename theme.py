@@ -103,19 +103,55 @@ QPushButton#navBtn {{
     border: 1px solid transparent;
     border-radius: 10px;
     background: transparent;
-    color: {MUTED};
+    color: #C5CBD8;
     font-size: {fs(13)}px;
-    font-weight: 600;
-    icon-size: 18px 18px;
+    font-weight: 700;
+    icon-size: 20px 20px;
 }}
 QPushButton#navBtn:hover {{
-    background: rgba(255, 255, 255, 16);
-    color: {tcol};
+    background: rgba(255, 255, 255, 18);
+    color: #FFFFFF;
 }}
 QPushButton#navBtn:checked {{
     background: {rgba(accent, 78)};
     border: 1px solid {rgba(accent, 150)};
     color: #FFFFFF;
+}}
+QPushButton#navBtn[navKey="home"]:hover {{
+    background: rgba(0, 245, 212, 26);
+    border-color: rgba(0, 210, 255, 110);
+}}
+QPushButton#navBtn[navKey="home"]:checked {{
+    background: rgba(0, 245, 212, 42);
+    border: 1px solid rgba(0, 245, 212, 205);
+    color: #EFFFFC;
+}}
+QPushButton#navBtn[navKey="presets"]:hover {{
+    background: rgba(168, 85, 247, 26);
+    border-color: rgba(245, 158, 11, 105);
+}}
+QPushButton#navBtn[navKey="presets"]:checked {{
+    background: rgba(168, 85, 247, 44);
+    border: 1px solid rgba(192, 132, 252, 205);
+    color: #FBF3FF;
+}}
+QPushButton#navBtn[navKey="visual"]:hover {{
+    background: rgba(236, 72, 153, 26);
+    border-color: rgba(244, 63, 94, 105);
+}}
+QPushButton#navBtn[navKey="visual"]:checked {{
+    background: rgba(236, 72, 153, 44);
+    border: 1px solid rgba(244, 114, 182, 205);
+    color: #FFF1F8;
+}}
+QPushButton#navBtn[navKey="telegram"]:hover {{
+    background: rgba(41, 182, 246, 26);
+    border-color: rgba(56, 189, 248, 110);
+}}
+QPushButton#navBtn[navKey="telegram"]:checked {{
+    background: rgba(41, 182, 246, 44);
+    border: 1px solid rgba(56, 189, 248, 205);
+    color: #F0FAFF;
 }}
 QPushButton#navBtn[collapsed="true"] {{
     padding: 10px 0px;

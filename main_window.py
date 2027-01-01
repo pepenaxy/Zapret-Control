@@ -15,6 +15,7 @@ import time
 
 from PySide6.QtCore import (
     QEasingCurve,
+    QEvent,
     QParallelAnimationGroup,
     QPropertyAnimation,
     QSettings,
@@ -35,7 +36,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QMenu,
     QMessageBox,
-    QProgressBar,
     QPushButton,
     QStackedWidget,
     QSystemTrayIcon,
@@ -58,7 +58,7 @@ from diagnostics_page import PING_TARGETS, probe_service
 from logger import log_event
 from update_dialog import UpdateDialog
 from visuals import NeonPanel
-from widgets import AutostartSwitch, PowerButton, TitleBar
+from widgets import AutostartSwitch, NeonProgressBar, PowerButton, TitleBar
 from window_identity import apply_taskbar_identity
 
 
@@ -130,6 +130,7 @@ class MainWindow(QWidget):
         self._telegram_connect_pending = False
         self._autotest_percent = 0
         self._autotest_anim = None
+        self._nav_hover = {}
 
         try:
             updater.cleanup_stale_update()
@@ -246,13 +247,16 @@ class MainWindow(QWidget):
             btn = QPushButton(label)
             btn.setObjectName("navBtn")
             btn.setCheckable(True)
+            btn.setProperty("navKey", key)
             btn.setCursor(Qt.PointingHandCursor)
-            btn.setIcon(icons.nav_icon(key, "#8A90A0", "#FFFFFF", 18))
-            btn.setIconSize(QSize(18, 18))
+            btn.setIcon(icons.nav_pixmap(key, 20, False, False))
+            btn.setIconSize(QSize(20, 20))
+            btn.installEventFilter(self)
             btn.clicked.connect(lambda _checked=False, idx=index: self.show_page(idx))
             self._nav_group.addButton(btn, index)
             side.addWidget(btn)
             self._nav_buttons.append(btn)
+            self._nav_hover[index] = False
 
         side.addStretch(1)
         self.sign_label = QLabel("by Hussein")
@@ -301,6 +305,26 @@ class MainWindow(QWidget):
         self._nav_buttons[0].setChecked(True)
         self.stack.setCurrentIndex(0)
         self._set_sidebar_collapsed(self._sidebar_collapsed, animate=False, save=False)
+        self._refresh_nav_icons()
+
+    def eventFilter(self, obj, event):
+        if obj in self._nav_buttons:
+            index = self._nav_buttons.index(obj)
+            if event.type() == QEvent.Type.Enter:
+                self._nav_hover[index] = True
+                self._refresh_nav_icons()
+            elif event.type() == QEvent.Type.Leave:
+                self._nav_hover[index] = False
+                self._refresh_nav_icons()
+        return super().eventFilter(obj, event)
+
+    def _refresh_nav_icons(self) -> None:
+        for index, btn in enumerate(self._nav_buttons):
+            if index >= len(self.NAV_ITEMS):
+                break
+            key = self.NAV_ITEMS[index][1]
+            active = btn.isChecked() or self._nav_hover.get(index, False)
+            btn.setIcon(QIcon(icons.nav_pixmap(key, 20, active, active)))
 
     def _base_theme_colors(self) -> dict:
         return visuals.theme_colors(self._theme_id, self._accent)
@@ -393,14 +417,9 @@ class MainWindow(QWidget):
         center.addStretch(1)
         content.addLayout(center, 1)
 
-        # --- Неоновая полоса прогресса Автонастройки (появляется при запуске) ---
-        self.autotest_progress = QProgressBar()
+        # --- Анимированная неоновая полоса прогресса Автонастройки (30 FPS) ---
+        self.autotest_progress = NeonProgressBar(colors["accent"], colors["accent2"])
         self.autotest_progress.setObjectName("autotestBar")
-        self.autotest_progress.setRange(0, 100)
-        self.autotest_progress.setValue(0)
-        self.autotest_progress.setFormat("%p%")
-        self.autotest_progress.setTextVisible(True)
-        self.autotest_progress.setAlignment(Qt.AlignCenter)
         self.autotest_progress.setMinimumHeight(0)
         self.autotest_progress.setMaximumHeight(0)
         self.autotest_progress.setVisible(False)
@@ -526,6 +545,7 @@ class MainWindow(QWidget):
         self.stack.setCurrentIndex(index)
         for i, btn in enumerate(self._nav_buttons):
             btn.setChecked(i == index)
+        self._refresh_nav_icons()
         self.title_bar.title_label.setText(self.NAV_ITEMS[index][0])
         if index == 1:
             self.presets_page.refresh()
@@ -944,6 +964,7 @@ class MainWindow(QWidget):
         self._telegram_connect_pending = False
         self._autotest_percent = 0
         self._autotest_anim = None
+        self._nav_hover = {}
 
     def _on_ping_failed(self) -> None:
         for dot, value in getattr(self, "ping_labels", {}).values():
@@ -1077,26 +1098,34 @@ class MainWindow(QWidget):
         if visible:
             bar.setVisible(True)
             anim.setStartValue(bar.maximumHeight() if bar.maximumHeight() > 0 else 0)
-            anim.setEndValue(18)
+            anim.setEndValue(22)
         else:
-            anim.setStartValue(bar.maximumHeight() if bar.maximumHeight() > 0 else 18)
+            anim.setStartValue(bar.maximumHeight() if bar.maximumHeight() > 0 else 22)
             anim.setEndValue(0)
             anim.finished.connect(lambda: bar.setVisible(False))
+        anim.valueChanged.connect(lambda _v: self._relayout_autotest_bar())
         self._autotest_anim = anim
         anim.start()
+
+    def _relayout_autotest_bar(self) -> None:
+        bar = self.autotest_progress
+        bar.updateGeometry()
+        parent = bar.parentWidget()
+        if parent is not None and parent.layout() is not None:
+            parent.layout().activate()
 
     def _set_autotest_percent(self, value: int) -> None:
         value = max(0, min(100, int(value)))
         if value >= self._autotest_percent or value == 0:
             self._autotest_percent = value
-            self.autotest_progress.setValue(value)
+            self.autotest_progress.set_target(value)
 
     def _on_autotest(self) -> None:
         if self._busy:
             return
         log_event("Автонастройка запущена", "info")
         self._autotest_percent = 0
-        self.autotest_progress.setValue(0)
+        self.autotest_progress.reset()
         self._animate_autotest_bar(True)
         self._set_busy(True, "Автонастройка…", "")
         worker = Worker(lambda progress: autotest.run_autotest(progress), self)
@@ -1452,6 +1481,8 @@ class MainWindow(QWidget):
         self.power_btn.set_theme(colors)
         self.power_btn.set_style(data.get("power_style", visuals.DEFAULT_POWER_STYLE))
         self.autostart_switch.set_accent(colors["accent"])
+        if hasattr(self, "autotest_progress"):
+            self.autotest_progress.set_colors(colors["accent"], colors["accent2"])
         self._apply_app_theme()
         if hasattr(self, "presets_page"):
             self.presets_page.update_accent(colors["accent"])

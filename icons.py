@@ -10,12 +10,30 @@ import os
 from functools import lru_cache
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QIcon,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+)
 
 import config
 
 _ICON_GRID = 24.0
-_STROKE = 1.8
+_STROKE = 2.2
+_DPR = 2
+
+# Фирменные неоновые градиенты пунктов левого меню
+NAV_ACCENTS = {
+    "home": ("#00f5d4", "#00d2ff"),
+    "presets": ("#a855f7", "#f59e0b"),
+    "visual": ("#ec4899", "#f43f5e"),
+    "telegram": ("#29b6f6", "#38bdf8"),
+}
 
 
 def _pen(p, color, size):
@@ -27,7 +45,7 @@ def _pen(p, color, size):
 
 def _circle(p, cx, cy, r, fill=False, color=None):
     if fill:
-        p.setBrush(QColor(color) if color else QColor(p.pen().color()))
+        p.setBrush(QColor(color) if color else p.pen().brush())
     else:
         p.setBrush(Qt.NoBrush)
     p.drawEllipse(QPointF(cx, cy), r, r)
@@ -228,4 +246,74 @@ def icon(name, color="#E8EAF0", size=20, active_color=None):
 
 def nav_icon(name, normal_color="#8A90A0", active_color="#FFFFFF", size=18):
     """Иконка пункта бокового меню."""
+    return icon(name, normal_color, size, active_color)
+
+# --------------------------------------------------------------------------- #
+#  Цветные неоновые иконки навигации (градиент + свечение)
+# --------------------------------------------------------------------------- #
+
+@lru_cache(maxsize=128)
+def nav_pixmap(name, size=20, glow=False, boost=False):
+    """Яркая фирменная иконка вкладки с градиентом и неоновым свечением."""
+    accent = NAV_ACCENTS.get(name)
+    if not accent:
+        return pixmap(name, "#E8EAF0", size)
+    drawer = _DRAWERS.get(name)
+    if drawer is None:
+        return QPixmap()
+    px = int(size * _DPR)
+    pm = QPixmap(px, px)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.setRenderHint(QPainter.TextAntialiasing, True)
+    p.scale(px / _ICON_GRID, px / _ICON_GRID)
+
+    col_a = QColor(accent[0])
+    col_b = QColor(accent[1])
+    if boost:
+        col_a = col_a.lighter(118)
+        col_b = col_b.lighter(118)
+
+    # Мягкое неоновое свечение вокруг линий (несколько полупрозрачных слоёв).
+    if glow:
+        glow_color = QColor(accent[1])
+        for width_px, alpha in ((7.0, 24), (4.8, 48), (3.2, 88)):
+            gc = QColor(glow_color)
+            gc.setAlpha(alpha)
+            pen = QPen(gc, width_px * _ICON_GRID / float(size))
+            pen.setCapStyle(Qt.RoundCap)
+            pen.setJoinStyle(Qt.RoundJoin)
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            drawer(p)
+
+    # Основной контур с фирменным градиентом и увеличенной толщиной.
+    grad = QLinearGradient(3.0, 3.0, 21.0, 21.0)
+    grad.setColorAt(0.0, col_a)
+    grad.setColorAt(0.55, col_a.lighter(108))
+    grad.setColorAt(1.0, col_b)
+    stroke_px = 2.65 if (glow or boost) else 2.35
+    pen = QPen(QBrush(grad), stroke_px * _ICON_GRID / float(size))
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    drawer(p)
+    p.end()
+    pm.setDevicePixelRatio(_DPR)
+    return pm
+
+
+def nav_icon(name, normal_color="#8A90A0", active_color="#FFFFFF", size=18, glow=False, boost=False):
+    """QIcon пункта меню: цветной неоновый градиент вместо серого контура."""
+    if name in NAV_ACCENTS:
+        ic = QIcon()
+        normal = nav_pixmap(name, size, glow, boost)
+        hovered = nav_pixmap(name, size, True, True)
+        ic.addPixmap(normal, QIcon.Mode.Normal, QIcon.State.Off)
+        ic.addPixmap(hovered, QIcon.Mode.Active, QIcon.State.Off)
+        ic.addPixmap(hovered, QIcon.Mode.Normal, QIcon.State.On)
+        ic.addPixmap(hovered, QIcon.Mode.Active, QIcon.State.On)
+        return ic
     return icon(name, normal_color, size, active_color)
